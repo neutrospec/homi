@@ -308,6 +308,71 @@ func replacedMappingReappliedAndRestored() {
     #expect(hid.destination(CapsLockMapping.capsLock) == 456)
 }
 
+@Test("외부 변경 직후 wake·전달 route 변경이 와도 해제할 때 새 값을 복원한다",
+    arguments: [CapsLockRoute.homi, .emacs, .windows(.rightAlt)])
+func replacementBeforeRouteChange(route: CapsLockRoute) {
+    let hid = HID()
+    hid.set(CapsLockMapping.capsLock, to: 123)
+    hid.caps.apply(.homi)
+    hid.set(CapsLockMapping.capsLock, to: 456)
+    if route == .homi { hid.caps.invalidate() }
+    hid.caps.apply(route)
+    if route != .homi {
+        let next = HID(forwardedOriginal: hid.forwardedOriginal)
+        next.mapping = hid.mapping
+        next.caps.apply(.system)
+        #expect(next.destination(CapsLockMapping.capsLock) == 456)
+    }
+    hid.caps.apply(.system)
+    #expect(hid.destination(CapsLockMapping.capsLock) == 456)
+}
+
+@Test("전달 쓰기가 실패해도 .system 에서 새 소유 기록이 남지 않는다")
+func failedForwardFromSystemDoesNotClaimMapping() {
+    let hid = HID()
+    hid.set(CapsLockMapping.capsLock, to: 123)
+    hid.caps.apply(.system)
+    hid.succeeds = false
+    let done = hid.caps.apply(.emacs)
+    #expect(!done && hid.forwardedOriginal == nil)
+    hid.succeeds = true
+    hid.caps.apply(.system)
+    #expect(hid.forwardedOriginal == nil)
+    hid.set(CapsLockMapping.capsLock, to: CapsLockMapping.f18)
+    hid.caps.apply(.homi)
+    hid.caps.apply(.system)
+    #expect(hid.destination(CapsLockMapping.capsLock) == CapsLockMapping.f18)
+}
+
+@Test("전달 중 다른 도구가 고른 다른 전달 key 도 외부 값이다 — 새 route 와 같아도 복원한다")
+func externalForwardingDestinationSurvives() {
+    let hid = HID()
+    hid.set(CapsLockMapping.capsLock, to: 123)
+    hid.caps.apply(.windows(.rightAlt))
+    hid.set(CapsLockMapping.capsLock, to: CapsLockMapping.f18)
+    hid.caps.invalidate()
+    hid.caps.apply(.emacs)
+    let next = HID(forwardedOriginal: hid.forwardedOriginal)
+    next.mapping = hid.mapping
+    next.caps.apply(.system)
+    #expect(next.destination(CapsLockMapping.capsLock) == CapsLockMapping.f18)
+}
+
+@Test("전달 중 외부 변경을 확인한 뒤 쓰기에 실패해도 재시작 때 옛 값으로 되돌리지 않는다")
+func failedWriteAfterExternalForwardingChange() {
+    let hid = HID()
+    hid.set(CapsLockMapping.capsLock, to: 123)
+    hid.caps.apply(.windows(.rightAlt))
+    hid.set(CapsLockMapping.capsLock, to: CapsLockMapping.f18)
+    hid.succeeds = false
+    let done = hid.caps.apply(.homi)
+    #expect(!done)
+    let next = HID(forwardedOriginal: hid.forwardedOriginal)
+    next.mapping = hid.mapping
+    next.caps.apply(.system)
+    #expect(next.destination(CapsLockMapping.capsLock) == CapsLockMapping.f18)
+}
+
 @Test("다시 걸기가 실패하면 성공으로 cache 하지 않고 다음 알림에 재시도한다")
 func reapplyFailureRetries() {
     let hid = HID()
@@ -421,4 +486,22 @@ func staleRightControlMappingCleared() {
     hid.caps.apply(.system)
     #expect(hid.destination(CapsLockMapping.capsLock) == nil)
     #expect(hid.destination(CapsLockMapping.rightControl) == nil)
+}
+
+@Test("외부 변경 직후 쓰기 실패와 keyboard service 교체가 겹쳐도 마지막으로 본 값을 복원한다")
+func restoreObservedMappingAfterFailedReapply() {
+    let hid = HID()
+    hid.set(CapsLockMapping.capsLock, to: 123)
+    hid.caps.apply(.homi)
+    hid.set(CapsLockMapping.capsLock, to: 456)
+    hid.succeeds = false
+    let failed = hid.caps.apply(.homi)
+    #expect(!failed)
+    hid.mapping = []
+    hid.caps.invalidate()
+    hid.succeeds = true
+    hid.caps.apply(.homi)
+    hid.caps.apply(.system)
+    #expect(hid.destination(CapsLockMapping.capsLock) == 456)
+    #expect(hid.forwardedOriginal == nil)
 }

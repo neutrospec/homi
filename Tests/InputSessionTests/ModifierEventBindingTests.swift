@@ -118,3 +118,44 @@ func duplicatePressAfterHoldIsIdempotent() {
     #expect(held == .capsLock && heldAgain == nil)
     #expect(!duplicateResult.startsHoldTimer && result.action == nil)
 }
+
+@Test("counter 로 판정해도 늦은 중복 press 는 hold 뒤에 한/영을 바꾸지 않는다")
+func legacyDuplicateAfterHold() {
+    var binding = ModifierEventBinding()
+    var keys = ModifierKeys()
+    func feed(_ input: ModifierEvent) -> ModifierKeys.Result {
+        let event = binding.translate(input, claim: { nil }, release: { _ in nil })
+        return keys.changed(event, profile: profile)
+    }
+    _ = feed(event(10, down: true))
+    let held = keys.capsLockHeld(at: 10.5, pressedAt: 10, activity: .counter([0]))
+    let duplicate = feed(event(10.6, down: true))
+    let up = feed(event(10.7, down: false))
+    #expect(held == .capsLock && !duplicate.startsHoldTimer && up.action == nil)
+    _ = feed(event(11, down: true))
+    #expect(feed(event(11.1, down: false)).action == .toggle)
+}
+
+@Test("counter 로 판정할 때 중복 press 가 첫 누름 뒤의 활동을 지우지 않는다")
+func legacyDuplicateCannotEraseChord() {
+    var binding = ModifierEventBinding()
+    var keys = ModifierKeys()
+    for input in [event(10, down: true), event(10.1, down: true, counter: 1), event(10.2, down: false, counter: 1)] {
+        let translated = binding.translate(input, claim: { nil }, release: { _ in nil })
+        let result = keys.changed(translated, profile: profile)
+        #expect(result.action == nil)
+    }
+}
+
+@Test("counter 로 판정하는 중복 press 에 다른 modifier 가 보이면 tap 이 아니다")
+func legacyDuplicateWithModifier() {
+    var binding = ModifierEventBinding()
+    var keys = ModifierKeys()
+    var other = event(10.1, down: true)
+    other.modifiers.insert(.shift)
+    for input in [event(10, down: true), other, event(10.2, down: false)] {
+        let translated = binding.translate(input, claim: { nil }, release: { _ in nil })
+        let result = keys.changed(translated, profile: profile)
+        #expect(result.action == nil)
+    }
+}

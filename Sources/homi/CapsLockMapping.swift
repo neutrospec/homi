@@ -37,7 +37,11 @@ final class CapsLockMapping {
         self.saveForwardedOriginal = saveForwardedOriginal
     }
 
-    func invalidate() { applied = nil }
+    /// wake 때 cache 로 읽기를 생략하는 .system 만 다시 검사한다.
+    /// 다른 route 는 매번 읽되, 마지막에 쓴 목적지는 외부 변경을 가려내려고 기억한다.
+    func invalidate() {
+        if applied == .system { applied = nil }
+    }
 
     @discardableResult
     func apply(_ on: Bool) -> Bool {
@@ -46,30 +50,18 @@ final class CapsLockMapping {
 
     @discardableResult
     func apply(_ route: CapsLockRoute) -> Bool {
-        if applied == route {
-            // homi 밖(.system)은 cache 를 믿는다 — 다시 읽어 치우면 다른 도구의 mapping 과 다툰다.
-            guard let destination = Self.destination(for: route) else { return true }
-            // mapping 은 keyboard service 의 수명에 묶이고 다른 도구도 바꾼다 (docs/macos-input.md). 우리 값이 그대로일 때만 믿는다.
-            let current = read()
-            let caps = current.filter(Self.isCaps)
-            let rightControlReady = destination != Self.rightControl || current.contains(where: Self.isRightControlSource)
-            if caps.count == 1, (caps[0][Self.destination] as? UInt64) == destination, rightControlReady { return true }
-            // 다른 도구가 Caps Lock 을 새로 바꿨으면 그 값을 해제 때의 복원값으로 삼는다. 지워졌으면 기존 복원값을 지킨다.
-            let replaced = caps.filter { !isOurs($0) }
-            if !replaced.isEmpty {
-                original = replaced
-                if ownsForwardedMapping { saveForwardedOriginal(replaced) }
-            }
-            applied = nil
-            return apply(route, current: current)
-        }
-        return apply(route, current: read())
-    }
-
-    private func apply(_ route: CapsLockRoute, current: Map) -> Bool {
-        let previous = original ?? current.filter { Self.isCaps($0) && !isOurs($0) }
+        // homi 밖에서는 다른 도구와 다투지 않는다. 그 외에는 route 변경·wake 여부와 무관하게 현재 값을 확인한다.
+        if route == .system && applied == .system { return true }
+        let current = read()
+        let caps = current.filter(Self.isCaps)
+        let replaced = caps.filter { !isOurs($0) }
+        // keyboard service 교체 등으로 지워졌으면 기존 복원값을 지킨다.
+        let previous = replaced.isEmpty ? original ?? [] : replaced
         var mapping: Map
+        var acquiring = false
         if let destination = Self.destination(for: route) {
+            let rightControlReady = destination != Self.rightControl || current.contains(where: Self.isRightControlSource)
+            if applied == route, caps.count == 1, (caps[0][Self.destination] as? UInt64) == destination, rightControlReady { return true }
             mapping = current.filter { !Self.isCaps($0) && !Self.isOurRightControl($0) }
             mapping.append([Self.source: Self.capsLock, Self.destination: destination])
             // Caps Lock 을 오른쪽 Control 로 받는 동안 물리 오른쪽 Control 은 왼쪽 Control 로 보낸다 — 단축키는 그대로, 혼자 눌러도 전환되지 않게.
@@ -81,12 +73,12 @@ final class CapsLockMapping {
             case .windows, .emacs: true
             case .system, .homi: false
             }
-            if forwardsKey, !ownsForwardedMapping {
-                // HID 쓰기 전에 복원값을 남긴다. 실패·process 종료 뒤에도 이 값으로만 되돌린다.
-                saveForwardedOriginal(previous)
-                ownsForwardedMapping = true
-                original = previous
+            if !replaced.isEmpty {
+                // 외부 변경은 이번 쓰기가 실패해도 유효하다. 재시작 때 옛 값으로 지우지 않는다.
+                original = replaced
+                if ownsForwardedMapping { saveForwardedOriginal(replaced) }
             }
+            acquiring = forwardsKey && !ownsForwardedMapping
         } else {
             // 다른 도구가 바꾼 Caps Lock 은 그대로 둔다. 우리 값이 남았을 때만 치운다.
             mapping = current.filter { !isOurs($0) && !Self.isOurRightControl($0) }
@@ -94,11 +86,16 @@ final class CapsLockMapping {
                 mapping += original ?? []
             }
         }
-        // 같은 값이면 HID 에 쓰지 않는다. 실패는 cache 하지 않아 다음 알림에 다시 시도한다.
+        // HID 쓰기 전에 복원값을 먼저 남긴다. 이번에 새로 소유하려다 실패한 기록만 거둔다.
+        if acquiring { saveForwardedOriginal(previous) }
         let done = (current as NSArray).isEqual(to: mapping) || write(mapping)
-        guard done else { return false }
+        guard done else {
+            if acquiring { saveForwardedOriginal(nil) }
+            return false
+        }
         applied = route
         original = route == .system ? nil : previous
+        if acquiring { ownsForwardedMapping = true }
         if route == .system, ownsForwardedMapping {
             saveForwardedOriginal(nil)
             ownsForwardedMapping = false
@@ -117,9 +114,11 @@ final class CapsLockMapping {
         isRightControlSource(entry) && (entry[destination] as? UInt64) == leftControl
     }
     private func isOurs(_ entry: [String: Any]) -> Bool {
-        let target = entry[Self.destination] as? UInt64
-        return Self.isCaps(entry) && (target == Self.rightControl
-            || (ownsForwardedMapping && (target == Self.language1 || target == Self.rightOption || target == Self.f18)))
+        guard Self.isCaps(entry), let target = entry[Self.destination] as? UInt64 else { return false }
+        if let applied { return target == Self.destination(for: applied) }
+        // 새 process 에는 이전 목적지가 없으므로 기존 소유 기록을 따른다.
+        return target == Self.rightControl
+            || (ownsForwardedMapping && (target == Self.language1 || target == Self.rightOption || target == Self.f18))
     }
 
     private static func destination(for route: CapsLockRoute) -> UInt64? {

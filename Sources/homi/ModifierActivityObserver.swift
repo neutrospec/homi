@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import CoreGraphics
 import IOKit.hidsystem
 import InputSession
@@ -33,7 +34,8 @@ nonisolated struct ModifierPosition {
 nonisolated final class ModifierActivityObserver: @unchecked Sendable {
     static let shared = ModifierActivityObserver()
 
-    private let store = ModifierActivityStore()
+    private let store: ModifierActivityStore
+    private let secureInput: @Sendable () -> Bool
     private let started = Atomic<Bool>(false)
     // 이 값들은 callback thread 에서만 다룬다. IMK 는 atomic store 만 읽는다.
     private var timeline = ModifierActivityTimeline()
@@ -42,6 +44,12 @@ nonisolated final class ModifierActivityObserver: @unchecked Sendable {
     private var appliedContext: UInt64 = 0
     @MainActor private var contextApp: String?
     @MainActor private var claimed: [UInt16: (epoch: UInt64, gesture: UInt64)] = [:]
+
+    init(store: ModifierActivityStore = ModifierActivityStore(),
+        secureInput: @escaping @Sendable () -> Bool = { IsSecureEventInputEnabled() }) {
+        self.store = store
+        self.secureInput = secureInput
+    }
 
     func start() {
         guard !started.exchange(true, ordering: .acquiringAndReleasing) else { return }
@@ -55,14 +63,27 @@ nonisolated final class ModifierActivityObserver: @unchecked Sendable {
         guard force || contextApp != app else { return }
         contextApp = app
         claimed.removeAll(keepingCapacity: true)
-        let generation = store.contextGeneration.load(ordering: .sequentiallyConsistent)
-        store.contextGeneration.store(generation &+ 1, ordering: .sequentiallyConsistent)
+        store.contextGeneration.wrappingAdd(1, ordering: .sequentiallyConsistent)
+    }
+
+    /// 보안 입력 중에는 같은 app·source 에서도 Quartz 의 keyboard 관찰이 끊긴다.
+    /// IMK 가 이를 한 번이라도 봤으면 다음 관찰 event 부터 새 세대다. 그 사이에는 옛 press·release·hold 를 읽지 않는다.
+    func secureInputObserved() {
+        store.contextGeneration.wrappingAdd(1, ordering: .sequentiallyConsistent)
+    }
+
+    private func canObserve() -> Bool {
+        if secureInput() {
+            secureInputObserved()
+            return false
+        }
+        return store.available.load(ordering: .acquiring)
     }
 
     /// 유일하게 남아 있는 physical press 만 한 controller 에 준다. 모호한 backlog 는 기존 판정으로 넘긴다.
     func claim(keyCode: UInt16, app: String) -> ModifierCapture? {
         MainActor.assumeIsolated {
-            guard store.available.load(ordering: .acquiring), contextApp == app else { return nil }
+            guard canObserve(), contextApp == app else { return nil }
             let pending = store.pending(keyCode: keyCode, after: claimed[keyCode])
             if let latest = pending.latest { claimed[keyCode] = latest }
             return pending.capture
@@ -71,13 +92,14 @@ nonisolated final class ModifierActivityObserver: @unchecked Sendable {
 
     func release(for press: ModifierCapture, app: String) -> ModifierCapture? {
         MainActor.assumeIsolated {
-            guard store.available.load(ordering: .acquiring), contextApp == app else { return nil }
+            guard canObserve(), contextApp == app else { return nil }
             return store.release(for: press)
         }
     }
 
     func hold(for pressTime: Double?, captured: Bool) -> (pressedAt: Double?, activity: ModifierActivity) {
         if captured {
+            guard canObserve() else { return (nil, .missing) }
             // IMK release 가 늦어도 관찰한 release 가 있으면 store 가 이미 누름을 끝냈다.
             // remap 된 modifier 의 keyState 조회를 관찰한 flagsChanged 와 같은 증거로 가정하지 않는다.
             let evidence = store.hold()

@@ -87,3 +87,59 @@ func pendingContextChangeRejectsOldCapture() {
     #expect(store.pending(keyCode: 62, after: nil).capture == nil)
     #expect(store.release(for: press) == nil)
 }
+
+@Test("보안 입력 중 IMK 에만 온 ⌘ 조합을 지난 tap 으로, 새 tap 을 지난 조합으로 판정하지 않는다",
+    arguments: [true, false])
+func secureInputRejectsStaleModifier(oldChord: Bool) {
+    let store = ModifierActivityStore()
+    let observer = ModifierActivityObserver(store: store, secureInput: { true })
+    observer.setContext(app: "test")
+    store.invalidate(epoch: 1, context: store.contextGeneration.load(ordering: .sequentiallyConsistent))
+    store.available.store(true, ordering: .releasing)
+    store.publish(.init(keyCode: 54, time: 10, isDown: true, epoch: 1, serial: 1, gesture: 1), index: 0)
+    store.publish(.init(keyCode: 54, time: 10.1, isDown: false, epoch: 1, serial: oldChord ? 2 : 1, gesture: 1), index: 1)
+    var binding = ModifierEventBinding()
+    var keys = ModifierKeys()
+    let down = ModifierEvent(keyCode: 54, modifiers: .command, time: 30, activity: .counter([0]), isDown: true)
+    let up = ModifierEvent(keyCode: 54, modifiers: [], time: 30.1, activity: .counter([oldChord ? 0 : 1]), isDown: false)
+    for event in [down, up] {
+        let translated = binding.translate(event,
+            claim: { observer.claim(keyCode: 54, app: "test") }, release: { observer.release(for: $0, app: "test") })
+        #expect(translated == event)
+        let result = keys.changed(translated, profile: AppProfile())
+        #expect(result.action == (!event.isDown && oldChord ? .toggle : nil))
+    }
+    #expect(store.pending(keyCode: 54, after: nil).capture == nil)
+    // 관찰이 재개되면 새 press 만 남는다.
+    store.invalidate(epoch: 2, context: store.contextGeneration.load(ordering: .sequentiallyConsistent))
+    store.publish(.init(keyCode: 54, time: 40, isDown: true, epoch: 2, serial: 4, gesture: 4), index: 2)
+    #expect(store.pending(keyCode: 54, after: nil).capture?.time == 40)
+}
+
+@Test("이미 연결한 press 도 보안 입력이 켜지면 release 를 추측하지 않는다")
+func secureInputAfterCapturedPress() {
+    let store = ModifierActivityStore()
+    let observer = ModifierActivityObserver(store: store, secureInput: { true })
+    observer.setContext(app: "test")
+    store.invalidate(epoch: 0, context: store.contextGeneration.load(ordering: .sequentiallyConsistent))
+    store.available.store(true, ordering: .releasing)
+    store.publish(.init(keyCode: 62, time: 10.1, isDown: false, epoch: 0, serial: 1, gesture: 1), index: 0)
+    #expect(observer.release(for: press, app: "test") == nil)
+    #expect(store.release(for: press) == nil)
+}
+
+@Test("timer 또는 다른 key 처리에서 보안 입력을 봐도 옛 hold 를 버린다", arguments: [true, false])
+func secureInputInvalidatesHold(timer: Bool) {
+    let store = ModifierActivityStore()
+    let observer = ModifierActivityObserver(store: store, secureInput: { timer })
+    store.available.store(true, ordering: .releasing)
+    store.publishHold(.init(keyCode: 62, time: 10, isDown: true, epoch: 0, serial: 1))
+    #expect(store.hold().pressedAt == 10)
+    if timer {
+        let evidence = observer.hold(for: 10, captured: true)
+        #expect(evidence.pressedAt == nil && evidence.activity == .missing)
+    } else {
+        observer.secureInputObserved()
+    }
+    #expect(store.hold().activity == .missing)
+}
