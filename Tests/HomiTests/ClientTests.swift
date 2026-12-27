@@ -275,14 +275,14 @@ func coordinatorClientConfirmationScope(callback: String) {
 }
 
 @Test("선택 질의 중 새 입력이 오면 이후 질의와 응답을 버린다", arguments: ["selected", "substring"])
-func selectedQueryCancellation(stage: String) {
+func selectedQueryCancellation(stage: String) throws {
     let proxy = TextProxy()
     proxy.selectionAnswer = NSRange(location: 4, length: 2)
     proxy.substringAnswer = "한자"
     var current = true
     if stage == "selected" { proxy.onSelectionQuery = { current = false } }
     else { proxy.onSubstringQuery = { current = false } }
-    let result = Client(proxy: proxy).selectedText(while: { current })
+    let result = try Client(proxy: proxy).selectedText(while: { current })
     #expect(result == nil)
     #expect(proxy.queries == (stage == "selected" ? ["selected"] : ["selected", "substring"]))
 }
@@ -308,7 +308,7 @@ func precedingQueryCancellation(stage: String) {
 }
 
 @Test("문서 질의 정상 경로는 기존 질의 순서와 답을 보존한다")
-func cancellableQueriesNormal() {
+func cancellableQueriesNormal() throws {
     let proxy = TextProxy()
     proxy.attributeAnswer = ["NSTextInputReplacementRangeAttributeName", "NSTextAlternatives"]
     proxy.selectionAnswer = NSRange(location: 5, length: 0)
@@ -320,15 +320,15 @@ func cancellableQueriesNormal() {
     #expect(proxy.queries == ["attributes", "marked", "selected", "substring"])
     proxy.queries = []
     proxy.selectionAnswer = NSRange(location: 3, length: 2)
-    #expect(client.selectedText(while: { true }) == "한자")
+    #expect(try client.selectedText(while: { true }) == "한자")
     #expect(proxy.queries == ["selected", "substring"])
 }
 
 @Test("이미 취소된 문서 질의는 client 를 호출하지 않는다")
-func cancelledQueryDoesNotCallClient() {
+func cancelledQueryDoesNotCallClient() throws {
     let proxy = TextProxy()
     let client = Client(proxy: proxy)
-    #expect(client.selectedText(while: { false }) == nil)
+    #expect(try client.selectedText(while: { false }) == nil)
     #expect(client.textBefore(2, while: { false }) == nil)
     #expect(proxy.queryCount == 0)
 }
@@ -356,15 +356,19 @@ private final class HanjaClientBridge {
     let proxy = TextProxy()
     let coordinator: InputCoordinator
     let client: Client
+    let recording: InputRecording?
 
-    init() {
+    init(recording: InputRecording? = nil) {
+        self.recording = recording
         coordinator = InputCoordinator(driver: driver, modes: ClientTestModes(), profile: { _ in AppProfile() },
                                        fallbackApp: { "homi.tests" })
-        client = Client(proxy: proxy, trace: driver.clientTrace, submission: driver.submission)
+        client = Client(proxy: proxy, trace: driver.clientTrace, submission: driver.submission, recording: recording)
     }
 
     @discardableResult func key(_ code: UInt16, modifiers: Modifiers = []) -> Outcome {
-        coordinator.keyDown(KeyEvent(keyCode: code, modifiers: modifiers), client: client)
+        recording?.beginEvent(in: driver)
+        let key = KeyEvent(keyCode: code, modifiers: modifiers)
+        return coordinator.keyDown(key, client: client, before: { self.recording?.write("key", typed: "\(key)") })
     }
 }
 
@@ -462,4 +466,178 @@ func joinedInsertCalls() {
     #expect(proxy.text == "최효" && proxy.marked == "효")
     #expect(proxy.markedReplacement == NSRange(location: 1, length: 1))
     #expect(proxy.markedSelection == NSRange(location: 1, length: 0))
+}
+
+@Test("선택한 글자 질의 중 focus가 바뀐 뒤 옛 선택을 새 입력칸에 쓰지 않는다", arguments: ["commit", "deactivate", "source", "confirmed"])
+func hanjaSelectionInvalidatedByFocusChange(ending: String) {
+    let host = HanjaClientBridge()
+    host.proxy.selectionAnswer = NSRange(location: 0, length: 1)
+    host.proxy.substringAnswer = "한"
+    var secondField = false
+    host.proxy.onSubstringQuery = {
+        switch ending {
+        case "commit": host.driver.end(.commitToClient, apply: host.client.apply)
+        case "deactivate": host.driver.deactivate(apply: host.client.apply)
+        case "source": host.driver.sourceChanged(selected: false, apply: host.client.apply)
+        default: host.driver.end(.alreadyCommittedByClient, apply: host.client.apply)
+        }
+        secondField = true
+        host.proxy.selectionAnswer = NSRange(location: 0, length: 0)
+        host.proxy.text = ""
+    }
+    let outcome = host.key(KeyCode.returnKey, modifiers: .option)
+    #expect(secondField)
+    #expect(outcome.handled)
+    #expect(host.proxy.text.isEmpty && host.proxy.marked.isEmpty)
+    #expect(!host.driver.hasCandidates)
+}
+
+@Test("한자 또는 취소 뒤 Mail 위치를 실제 Client와 확인", arguments: ["가가", "가나"])
+func clientMailHanjaMarkedRange(word: String) {
+    let driver = SessionDriver(hanja: clientBridgeDictionary)
+    let proxy = TextProxy()
+    let coordinator = InputCoordinator(driver: driver, modes: ClientTestModes(), profile: { _ in AppRules.profile(for: "com.apple.mail") }, fallbackApp: { "homi.tests" })
+    let client = Client(proxy: proxy, trace: driver.clientTrace, submission: driver.submission)
+    proxy.attributeAnswer = textEngineAttributes
+    proxy.markedAnswer = NSRange(location: 0, length: 1)
+    for code: UInt16 in [15, 40, word == "가가" ? 15 : 1, 40] { coordinator.keyDown(KeyEvent(keyCode: code), client: client) }
+    #expect(proxy.markedReplacement == NSRange(location: 1, length: 1))
+    proxy.markedAnswer = NSRange(location: 2, length: 1)
+    proxy.substringAnswer = word == "가가" ? "가" : "나"
+    coordinator.keyDown(KeyEvent(keyCode: KeyCode.returnKey, modifiers: .option), client: client)
+    if word == "가가" {
+        #expect(proxy.markedReplacement != NSRange(location: 1, length: 2))
+    } else {
+        coordinator.keyDown(KeyEvent(keyCode: KeyCode.escape), client: client)
+        for code: UInt16 in [14, 40] { coordinator.keyDown(KeyEvent(keyCode: code), client: client) }
+        #expect(proxy.markedReplacement == NSRange(location: 2, length: 1))
+    }
+}
+
+@Test("한자 질의는 요청한 범위와 다른 UTF-16 길이의 응답을 쓰지 않는다", arguments: ["한", "한자".decomposedStringWithCanonicalMapping])
+func rejectsPartialClientText(answer: String) {
+    let proxy = TextProxy()
+    proxy.selectionAnswer = NSRange(location: 0, length: 2)
+    proxy.attributeAnswer = textEngineAttributes
+    proxy.substringAnswer = answer
+    let client = Client(proxy: proxy)
+    #expect(client.selectedText() == nil)
+    proxy.markedAnswer = NSRange(location: 2, length: 1)
+    #expect(client.textBefore(2) == nil)
+}
+
+/// 실제 보안 입력을 바꾸지 않고 controller 마다 별도 memory 에서 검사한다.
+private final class RecordingFixture {
+    var secure = false
+    var observed = false
+    private var buffer = Recorder(capacity: 80)
+    var lines: [String] { buffer.entries.map(\.event) }
+    lazy var recording = InputRecording(secure: { [unowned self] in self.secure },
+        append: { [unowned self] in self.buffer.record($0) }, onSecure: { [unowned self] in self.observed = true })
+    lazy var host = HanjaClientBridge(recording: recording)
+}
+
+@Test("보안 입력이 끝나도 같은 조합·도깨비불·한자에서 나온 글자는 memory 에 남지 않는다",
+    arguments: ["space", "commit", "carry", "cancel", "confirm", "recent"])
+func recordingProtectsDerivedText(ending: String) {
+    let fixture = RecordingFixture()
+    let host = fixture.host
+    fixture.secure = true
+    if ["cancel", "confirm", "recent"].contains(ending) {
+        for code: UInt16 in [5, 40, 1, 13, 40] { host.key(code) } // 한자
+        if ending == "recent" {
+            host.key(KeyCode.delete)
+            host.key(KeyCode.delete)
+            #expect(host.driver.composing.isEmpty)
+            host.proxy.selectionAnswer = NSRange(location: 1, length: 0)
+        } else {
+            host.proxy.markedAnswer = NSRange(location: 1, length: 1)
+        }
+        host.proxy.attributeAnswer = textEngineAttributes
+        host.proxy.substringAnswer = "한"
+        fixture.secure = false
+        host.key(KeyCode.returnKey, modifiers: .option)
+        #expect(host.driver.hasCandidates)
+        host.key(KeyCode.down)
+        #expect(fixture.lines.filter { $0 == "  candidates (secure input)" }.count == 2)
+        host.key(ending == "confirm" ? KeyCode.returnKey : KeyCode.escape)
+        #expect(!host.driver.hasCandidates)
+        if host.driver.hasRecordingContext { host.key(KeyCode.space) }
+    } else {
+        host.key(15)
+        host.key(40)
+        if ending == "carry" { host.key(1) } // 간
+        fixture.secure = false
+        if ending == "carry" { host.key(40) } // 가나
+        if ending == "commit" { host.driver.end(.commitToClient, apply: host.client.apply) }
+        else { host.key(KeyCode.space) }
+        #expect(host.proxy.text == (ending == "carry" ? "가나" : "가"))
+    }
+    #expect(fixture.lines.contains("  insert (secure input)"))
+    #expect(fixture.lines.allSatisfy { $0.hasSuffix("(secure input)") })
+    host.key(15)
+    #expect(fixture.lines.last == "  mark \"ㄱ\"")
+}
+
+@Test("입력 진입과 줄 생성 사이 보안 입력이 어느 쪽으로 바뀌어도 내용은 남지 않는다", arguments: [false, true])
+func recordingSamplesBothBoundaries(initial: Bool) {
+    let fixture = RecordingFixture()
+    fixture.secure = initial
+    fixture.host.proxy.onBundleQuery = { fixture.secure = !initial }
+    fixture.host.key(15)
+    fixture.secure = false
+    fixture.host.key(40)
+    fixture.host.key(KeyCode.space)
+    #expect(fixture.host.proxy.text == "가")
+    #expect(fixture.observed)
+    #expect(fixture.lines.first == "key (secure input)")
+    #expect(fixture.lines.allSatisfy { $0.hasSuffix("(secure input)") })
+}
+
+@Test("중첩 event 는 외부 입력의 보호를 풀지 않는다. 독립된 controller 의 기록은 유지한다")
+func recordingIsLocalAndLazy() {
+    let fixture = RecordingFixture(), other = RecordingFixture()
+    let driver = fixture.host.driver
+    fixture.secure = true
+    fixture.recording.beginEvent(in: driver)
+    #expect(fixture.observed)
+    fixture.secure = false
+    var rendered = false
+    func sensitive() -> String { rendered = true; return "kc=54" }
+    driver.withEvent {
+        fixture.recording.beginEvent(in: driver)
+        fixture.recording.write("modifier", typed: sensitive())
+        other.host.key(15)
+    }
+    #expect(!rendered)
+    #expect(fixture.lines == ["modifier (secure input)"])
+    #expect(other.lines.last == "  mark \"ㄱ\"")
+    fixture.host.key(15)
+    #expect(fixture.lines.last == "  mark \"ㄱ\"")
+}
+
+@Test("선택은 있는데 응답이 불완전하면 ⌥↩ 로 원문을 바꾸거나 key 를 app 에 넘기지 않는다",
+    arguments: [nil, "한", "한자".decomposedStringWithCanonicalMapping] as [String?])
+func inconsistentSelectionPreservesOriginal(answer: String?) {
+    let host = HanjaClientBridge()
+    host.proxy.selectionAnswer = NSRange(location: 1, length: 2)
+    host.proxy.substringAnswer = answer
+    let result = host.key(KeyCode.returnKey, modifiers: .option)
+    #expect(result.handled && result.actions.isEmpty)
+    #expect(!host.driver.hasCandidates)
+    #expect(host.proxy.queries == ["selected", "substring"])
+}
+
+@Test("보안 입력에서 누른 수식키는 보안 입력 밖에서 떼어도 누른 key 가 남지 않는다")
+func recordingProtectedModifierRelease() {
+    let fixture = RecordingFixture()
+    let driver = fixture.host.driver
+    fixture.secure = true
+    fixture.recording.beginEvent(in: driver)
+    fixture.secure = false
+    fixture.recording.beginEvent(in: driver, continuingModifier: true)
+    fixture.recording.write("modifier", typed: "kc=54 → toggle")
+    #expect(fixture.lines == ["modifier (secure input)"])
+    fixture.host.key(15)
+    #expect(fixture.lines.last == "  mark \"ㄱ\"")
 }

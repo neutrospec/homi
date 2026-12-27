@@ -5,7 +5,8 @@ public protocol InputClient {
     func bundleIdentifier() -> String?
     func selectedText() -> String?
     func textBefore(_ count: Int) -> (text: String, end: Int)?
-    func selectedText(while isCurrent: () -> Bool) -> String?
+    /// 선택한 원문이 불완전하면 throw 로 변환을 중단한다. nil 은 선택이 없는 정상 응답이다.
+    func selectedText(while isCurrent: () -> Bool) throws -> String?
     func textBefore(_ count: Int, while isCurrent: () -> Bool) -> (text: String, end: Int)?
     /// 지금 marked text 의 시작 문서 위치 — `AppProfile.insertsWithComposing` 인 app 의 음절 경계에서만.
     /// text engine client 이고 marked text 가 있을 때만 답한다. 기본은 nil (위치를 모르면 평소대로 넣는다).
@@ -109,55 +110,34 @@ public final class InputCoordinator {
         return withInput(client: client) { app in
             prepareMode(for: app)
             before()
-            var mode = mode(for: app)
-            let input = activation.beginInput(app: app)
+            let input = beginInput(for: app)
+            var mode = input.mode
             let appProfile = profile(app.bundleID)
+            let hanja = appProfile.hanjaKey == .optionReturn && key.isHanjaKey
             var outcome: Outcome
-            if mode == .korean && appProfile.hanjaKey == .optionReturn && key.isHanjaKey {
-                let capturedClientApp = clientApp
-                let prepared = driver.performPrepared({ session, selected, before, _ in
-                    session.handle(key, mode: mode, profile: appProfile, selectedText: selected, textBefore: before)
-                }, selectedText: { client.selectedText(while: $0) },
-                   textBefore: { client.textBefore($0, while: $1) },
-                   isContextCurrent: { self.clientApp == capturedClientApp && self.mode(for: app) == mode })
+            if mode == .korean && !appProfile.passThrough && (hanja || appProfile.insertsWithComposing) {
+                let prepared = prepare(for: app, input: input, client: client) { session, selected, before, start in
+                    session.handle(key, mode: mode, profile: appProfile, selectedText: selected, textBefore: before,
+                        markedStart: start)
+                }
                 switch prepared {
                 case .completed(let value): outcome = value
-                case .interrupted:
+                case .interrupted where hanja:
+                    // 변환만 포기한다. 원래 ⌥↩ 를 넘기면 app 이 선택 영역을 줄바꿈으로 바꿀 수 있다.
                     let cancelled = Outcome(handled: true, actions: [], mode: self.mode(for: app))
                     after(cancelled, false)
                     return cancelled
-                }
-            } else if mode == .korean && appProfile.insertsWithComposing && !appProfile.passThrough && driver.hasPendingEnd {
-                // 종료 요청이 기다리는 중 — client 가 문서를 바꿨을 수 있어 질의한 위치도 기억한 위치도 쓰지 않는다.
-                var plain = appProfile
-                plain.insertsWithComposing = false
-                outcome = driver.perform({ $0.handle(key, mode: mode, profile: plain) }, apply: { _ in })
-            } else if mode == .korean && appProfile.insertsWithComposing && !appProfile.passThrough {
-                // 음절 경계의 marked 시작 위치는 한자처럼 Session 복사본의 준비 단계에서 묻는다 — action 을 만들기 전이다.
-                let capturedClientApp = clientApp
-                let prepared = driver.performPrepared({ session, selected, before, start in
-                    session.handle(key, mode: mode, profile: appProfile, selectedText: selected, textBefore: before,
-                        markedStart: start)
-                }, selectedText: { client.selectedText(while: $0) },
-                   textBefore: { client.textBefore($0, while: $1) },
-                   markedStart: { client.markedStart(while: $0) },
-                   isContextCurrent: { self.clientApp == capturedClientApp && self.mode(for: app) == mode })
-                switch prepared {
-                case .completed(let value): outcome = value
                 case .interrupted:
-                    // 질의 중 중첩 전이나 종료 요청이 있었다 — 위치 없이 그때의 mode 로 평소처럼 처리한다. key 를 잃지 않는다.
+                    // Mail 에서는 기억한 위치도 쓰지 않고 그때의 mode 로 평소처럼 처리한다. key 를 잃지 않는다.
                     mode = self.mode(for: app)
                     var plain = appProfile
                     plain.insertsWithComposing = false
                     outcome = driver.perform({ $0.handle(key, mode: mode, profile: plain) }, apply: { _ in })
                 }
             } else {
-                outcome = driver.perform({
-                    $0.handle(key, mode: mode, profile: appProfile, selectedText: client.selectedText,
-                        textBefore: client.textBefore)
-                }, apply: { _ in })
+                outcome = driver.perform({ $0.handle(key, mode: mode, profile: appProfile) }, apply: { _ in })
             }
-            preserveInputMode(input, outcome: outcome, from: mode)
+            preserveInputMode(input.fallback, outcome: outcome, from: mode)
             if outcome.resend && !canResend() {
                 // 다시 보낼 수 없으면 원래 key 를 넘긴다. 먹은 채 잃지 않는다.
                 outcome.handled = false
@@ -179,25 +159,20 @@ public final class InputCoordinator {
             guard let action = action(app.bundleID, profile) else { return }
             switch action {
             case .toggle:
-                let mode = mode(for: app)
-                let input = activation.beginInput(app: app)
-                driver.perform({ $0.toggle(from: mode, profile: profile) }, apply: { outcome in
-                    preserveInputMode(input, outcome: outcome, from: mode)
-                    switchMode(to: outcome.mode, from: mode, app: app)
+                let input = beginInput(for: app)
+                driver.perform({ $0.toggle(from: input.mode, profile: profile) }, apply: { outcome in
+                    preserveInputMode(input.fallback, outcome: outcome, from: input.mode)
+                    switchMode(to: outcome.mode, from: input.mode, app: app)
                     client.apply(outcome.actions)
                     showMode(outcome.mode)
                 })
             case .hanja:
-                let mode = mode(for: app)
-                let input = activation.beginInput(app: app)
-                let capturedClientApp = clientApp
-                let prepared = driver.performPrepared({ session, selected, before, _ in
-                    session.hanjaTapped(mode: mode, profile: profile, selectedText: selected, textBefore: before)
-                }, selectedText: { client.selectedText(while: $0) },
-                   textBefore: { client.textBefore($0, while: $1) },
-                   isContextCurrent: { self.clientApp == capturedClientApp && self.mode(for: app) == mode })
+                let input = beginInput(for: app)
+                let prepared = prepare(for: app, input: input, client: client) { session, selected, before, _ in
+                    session.hanjaTapped(mode: input.mode, profile: profile, selectedText: selected, textBefore: before)
+                }
                 if case .completed(let outcome) = prepared, let outcome {
-                    preserveInputMode(input, outcome: outcome, from: mode)
+                    preserveInputMode(input.fallback, outcome: outcome, from: input.mode)
                     client.apply(outcome.actions)
                 }
             case .capsLock:
@@ -251,6 +226,28 @@ public final class InputCoordinator {
 
     private func mode(for app: InputApp) -> Mode { modes.withMemory { $0.mode(for: app.bundleID) } }
 
+    private typealias ModeInput = (mode: Mode, revision: UInt64, fallback: ModeActivation.FallbackInput?)
+
+    private func beginInput(for app: InputApp) -> ModeInput {
+        modes.withMemory { ($0.mode(for: app.bundleID), $0.revision, activation.beginInput(app: app, revision: $0.revision)) }
+    }
+
+    /// ⌥↩·수식키 한자·Mail 이 같은 기준으로 질의 도중과 결과 채택 직전에 app·mode 를 확인한다.
+    /// 중첩 입력과 종료 요청의 검사는 Session 을 소유한 driver 가 맡는다.
+    private func prepare<Result>(for app: InputApp, input: ModeInput, client: any InputClient,
+        _ operation: (inout Session, () -> String?, (Int) -> (text: String, end: Int)?, () -> Int?) -> Result
+    ) -> SessionDriver.Prepared<Result> {
+        let capturedClientApp = clientApp
+        return driver.performPrepared(operation, selectedText: { try client.selectedText(while: $0) },
+            textBefore: { client.textBefore($0, while: $1) },
+            markedStart: { client.markedStart(while: $0) },
+            isContextCurrent: {
+                self.clientApp == capturedClientApp && self.modes.withMemory {
+                    $0.mode(for: app.bundleID) == input.mode && !$0.changed(app.bundleID, since: input.revision)
+                }
+            })
+    }
+
     private func prepareMode(for app: InputApp) {
         let profile = profile(app.bundleID)
         let initializing: Bool
@@ -279,7 +276,7 @@ public final class InputCoordinator {
 
     private func preserveInputMode(_ input: ModeActivation.FallbackInput?, outcome: Outcome, from mode: Mode) {
         // Session 의 mutating 접근이 끝난 뒤에만 읽는다. 진단 cache 를 판단에 쓰지 않는다.
-        activation.inputHandled(input, modeChanged: outcome.mode != mode,
+        activation.inputHandled(input, mode: outcome.mode, modeChanged: outcome.mode != mode,
             composing: !driver.composing.isEmpty || driver.hasCandidates)
     }
 }

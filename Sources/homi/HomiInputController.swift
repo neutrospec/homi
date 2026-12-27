@@ -12,6 +12,7 @@ import Synchronization
 @objc(HomiInputController)
 nonisolated final class HomiInputController: IMKInputController, CandidateOwner {
     // Session·사전은 기존처럼 controller 생성 때 준비한다. lazy coordinator 의 첫 key 로 사전 I/O 를 옮기지 않는다.
+    let recording = InputRecording(onSecure: { ModifierActivityObserver.shared.secureInputObserved() })
     private let session = SessionDriver(hanja: hanjaDictionary)
     private lazy var modePresentation = ModePresentation(owner: self, context: { owner in
         guard let controller = owner as? HomiInputController, let app = controller.app else { return nil }
@@ -85,6 +86,7 @@ nonisolated final class HomiInputController: IMKInputController, CandidateOwner 
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        recording.beginEvent(in: session, continuingModifier: modifierBinding.hasActivePress)
         guard let event, let proxy = sender as? any IMKTextInput & NSObjectProtocol else { return false }
         let client = Client(proxy: proxy, owner: self)
         switch event.type {
@@ -93,7 +95,7 @@ nonisolated final class HomiInputController: IMKInputController, CandidateOwner 
             var resend: Resend?
             return coordinator.keyDown(key, client: client, before: {
                 cancelModifiers()
-                record("key", typed: "\(key)")
+                recording.write("key", typed: "\(key)")
             }, canResend: {
                 resend = Resend.prepare(event, app: coordinator.clientApp)
                 if resend == nil { record("  resend not prepared — passed") }
@@ -151,7 +153,7 @@ nonisolated final class HomiInputController: IMKInputController, CandidateOwner 
             log.info("modifier decision: \(phase, privacy: .public), evidence: \(origin, privacy: .public), action: \(action, privacy: .public), controller: \(self.traceID, privacy: .public)")
         }
         guard let action = result.action else { return nil }
-        record("modifier kc=\(event.keyCode) → \(action)")
+        recording.write("modifier", typed: "kc=\(event.keyCode) → \(action)")
         return action
     }
 

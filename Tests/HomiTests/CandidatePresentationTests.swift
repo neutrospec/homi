@@ -71,10 +71,10 @@ private final class CandidateHost {
     init(display: CandidateDisplay = CandidateDisplay()) {
         self.display = display
         display.active = owner
-        let presentation = CandidatePresentation(owner: owner, panel: { display },
-            isActive: { display.active === $0 }, enqueue: queue.enqueue)
-        client = Client(proxy: proxy, trace: owner.driver.clientTrace, candidates: presentation,
-            submission: owner.driver.submission)
+        client = Client(proxy: proxy, trace: owner.driver.clientTrace, candidates: { [owner, queue] in
+            CandidatePresentation(owner: owner, panel: { display },
+                isActive: { display.active === $0 }, enqueue: queue.enqueue)
+        }, submission: owner.driver.submission)
         coordinator = InputCoordinator(driver: owner.driver, modes: modes,
             profile: { _ in AppProfile() }, fallbackApp: { "homi.tests" })
     }
@@ -105,13 +105,13 @@ func candidateDisplaySurvivesUnchangedInput(event: String, trigger: String) {
     if trigger == "key" { host.send(convert) }
     else { host.coordinator.modifiersChanged(client: host.client, action: { _, _ in .hanja }) }
     #expect(host.queue.work.count == 1)
-    let before = host.driver.inputRevision
+    let queries = host.proxy.queryCount
     switch event {
     case "modifier": host.coordinator.modifiersChanged(client: host.client, action: { _, _ in nil })
     case "ignored": host.coordinator.ignoredEvent(client: host.client)
     default: host.send(convert)
     }
-    #expect(host.driver.inputRevision != before)
+    #expect(host.proxy.queryCount == queries)
     #expect(host.driver.hasCandidates)
     host.drainWithoutInputChanges()
     #expect(host.display.shown == 1)
@@ -297,4 +297,37 @@ func candidateDisplayLeavesOrdinaryCompositionAlone() {
     #expect(host.driver.candidateRevision == 0)
     #expect(host.queue.work.isEmpty)
     #expect(host.proxy.queryCount == 0)
+}
+
+@Test("후보를 열면서 client 가 ↓를 처리해도 화면의 선택과 Enter 결과가 같다",
+    arguments: ["caret", "mark", "insert", "markCommitted"])
+func candidateDisplayMatchesNestedSelection(stage: String) throws {
+    let host = CandidateHost()
+    let next = { host.send(KeyEvent(keyCode: KeyCode.down)) }
+    switch stage {
+    case "caret":
+        host.type()
+        host.proxy.onCaretQuery = next
+    case "mark":
+        host.proxy.selectionAnswer = NSRange(location: 0, length: 1)
+        host.proxy.substringAnswer = "한"
+        host.proxy.onMark = next
+    default:
+        host.type([5, 40, 1, 13, 40]) // 한자
+        host.proxy.attributeAnswer = ["NSTextInputReplacementRangeAttributeName", "NSTextAlternatives"]
+        host.proxy.markedAnswer = NSRange(location: 1, length: 1)
+        host.proxy.substringAnswer = "한"
+        if stage == "insert" { host.proxy.onInsert = next }
+        else { host.proxy.onMark = next }
+    }
+    host.send(convert)
+    while !host.queue.work.isEmpty { host.queue.run() }
+    #expect(host.display.shown == 1)
+    let index = try #require(host.display.selected)
+    #expect(index == 1)
+    let shown = try #require(host.display.candidates.dropFirst(index).first).hanja
+    let prefix = host.proxy.text
+    host.send(KeyEvent(keyCode: KeyCode.returnKey))
+    #expect(host.proxy.text == prefix + shown)
+    #expect(!host.driver.hasCandidates)
 }

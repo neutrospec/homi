@@ -24,18 +24,19 @@ public final class SessionDriver {
     private var presentations: [() -> Void] = []
     private var finishing = false
     private var mutationDepth = 0
-    /// 중첩 Session 전이의 세대. inputRevision 은 바깥 event 에서만 오르므로 쓰지 않는다.
+    /// 중첩 Session 전이의 세대. 입력이 중첩되면 그 전에 시작한 문서 질의를 취소한다.
     private var mutationRevision: UInt64 = 0
+    /// 같은 event 안의 재활성화는 기존 조합을 살려도 이전 문서 응답까지 보장하지 않는다.
+    private var reactivationRevision: UInt64 = 0
     /// 관측 전용 cache. callback 은 Session 대신 이것의 primitive snapshot 을 읽는다.
     public let clientTrace = ClientTrace()
     /// 적용 범위는 진단용 ClientTrace token 과 독립적이다. client adapter 가 mark 호출 직전에 갱신한다.
     public let submission = CompositionSubmission()
-    /// 입력 경계·종료의 세대. 무변화 event 도 포함하므로 후보 표시의 유효성에 쓰지 않는다.
-    public private(set) var inputRevision: UInt64 = 0
 
     public init(hanja: HanjaDictionary? = nil) { session = Session(hanja: hanja) }
     public var composing: String { session.composing }
     public var hasCandidates: Bool { session.hasCandidates }
+    public var hasRecordingContext: Bool { session.hasRecordingContext }
     public var candidateRevision: UInt64 { session.candidateRevision }
     public var isHandlingEvent: Bool { depth > 0 }
     /// 명시적인 commit 은 activate 가 취소하지 않는다. 종료 flush 도 실제 입력 event 의 continuation 과 구분한다.
@@ -45,8 +46,7 @@ public final class SessionDriver {
         return pendingCommit?.confirmedRevision == submission.revision && !submission.hasPendingMark
     }
     public var isMutatingSession: Bool { mutationDepth > 0 }
-    /// 경계 끝에 처리할 종료 요청이 기다리는 중 — client 가 그 사이 문서를 바꿨을 수 있다 (`AppProfile.insertsWithComposing` 의 위치).
-    public var hasPendingEnd: Bool { pendingCommit != nil || pendingDeactivation != nil }
+    private var hasPendingEnd: Bool { pendingCommit != nil || pendingDeactivation != nil }
 
     @discardableResult
     public func perform<Result>(_ operation: (inout Session) -> Result, apply: (Result) -> Void) -> Result {
@@ -77,12 +77,11 @@ public final class SessionDriver {
     }
 
     /// Session 값 복사본을 응답 cache 만으로 평가한다. Composer·Session 은 value type 이고 사전은 읽기 전용이다.
-    /// 실제 client 질의는 inout 접근 밖에서 같은 event 경계 안에 둔다. 중첩 전이가 끝나면 이전 제안을 버린다.
-    /// marked 시작 위치는 다시 mark 의 명시적 range 가 된다 — 그 질의 중에 종료 요청이 오면 client 가 문서를 바꿨을 수 있어
-    /// 이 제안도 버린다 (`AppProfile.insertsWithComposing`).
+    /// 실제 질의는 inout 접근 밖에서 한다. 종료가 대기 중이면 같은 client 가 이미 다른 칸을 가리킬 수 있다.
+    /// 옛 선택·위치에서 만든 새 제안만 버리고, 기존 조합의 종료는 event 끝의 drain 에 맡긴다.
     func performPrepared<Result>(
         _ operation: (inout Session, () -> String?, (Int) -> (text: String, end: Int)?, () -> Int?) -> Result,
-        selectedText: (_ isCurrent: () -> Bool) -> String?,
+        selectedText: (_ isCurrent: () -> Bool) throws -> String?,
         textBefore: (Int, _ isCurrent: () -> Bool) -> (text: String, end: Int)?,
         markedStart: (_ isCurrent: () -> Bool) -> Int? = { _ in nil },
         isContextCurrent: @escaping () -> Bool = { true }
@@ -90,6 +89,9 @@ public final class SessionDriver {
         withEvent {
             let snapshot = session
             let revision = mutationRevision
+            func isCurrent() -> Bool {
+                mutationRevision == revision && !hasPendingEnd && isContextCurrent()
+            }
             var selection: PreparedAnswer<String> = .unanswered
             var preceding: [Int: PreparedAnswer<(text: String, end: Int)>] = [:]
             var start: PreparedAnswer<Int> = .unanswered
@@ -118,21 +120,32 @@ public final class SessionDriver {
                     case .answered(let location): return location
                     }
                 })
-                guard mutationRevision == revision && isContextCurrent() else { return .interrupted }
+                guard isCurrent() else { return .interrupted }
                 guard let missing else {
                     session = proposal
                     mutationRevision &+= 1
                     updateTraceState()
                     return .completed(result)
                 }
+                var activation = reactivationRevision
                 switch missing {
-                case .selection: selection = .answered(selectedText { self.mutationRevision == revision && isContextCurrent() })
-                case .preceding(let count): preceding[count] = .answered(textBefore(count) { self.mutationRevision == revision && isContextCurrent() })
-                case .markedStart:
-                    start = .answered(markedStart { self.mutationRevision == revision && isContextCurrent() })
-                    guard pendingCommit == nil && pendingDeactivation == nil else { return .interrupted }
+                case .selection:
+                    do {
+                        let text = try selectedText(isCurrent)
+                        guard isCurrent() else { return .interrupted }
+                        if activation != reactivationRevision {
+                            // 같은 proxy 안에서 다른 칸으로 옮겼을 수 있다. 한 번만 다시 확인한다.
+                            activation = reactivationRevision
+                            guard let text, let fresh = try selectedText(isCurrent),
+                                fresh.utf16.elementsEqual(text.utf16)
+                            else { return .interrupted }
+                        }
+                        selection = .answered(text)
+                    } catch { return .interrupted }
+                case .preceding(let count): preceding[count] = .answered(textBefore(count, isCurrent))
+                case .markedStart: start = .answered(markedStart(isCurrent))
                 }
-                guard mutationRevision == revision && isContextCurrent() else { return .interrupted }
+                guard activation == reactivationRevision, isCurrent() else { return .interrupted }
             }
         }
     }
@@ -140,7 +153,6 @@ public final class SessionDriver {
     /// app 판별·수식키·caret 질의도 같은 경계 안에 둔다.
     public func withEvent<Result>(_ body: () -> Result) -> Result {
         clientTrace.withEvent {
-            if depth == 0 { inputRevision &+= 1 }
             depth += 1
             defer {
                 depth -= 1
@@ -160,7 +172,12 @@ public final class SessionDriver {
 
     /// 한 event 안에서 명시적 commit 없이 같은 controller 가 재활성화되면 조합을 이어 간다.
     /// 실제 blur 에서 온 commitComposition 은 별개라 취소하지 않는다.
-    public func activate() { pendingDeactivation = nil }
+    public func activate() {
+        if pendingDeactivation != nil {
+            reactivationRevision &+= 1
+            pendingDeactivation = nil
+        }
+    }
 
     /// UI 의 Task 도 질의·flush 가 모두 끝난 뒤에 만든다. client IPC 의 nested run loop 를 피한다.
     public func afterEvent(_ presentation: @escaping () -> Void) {
@@ -212,7 +229,6 @@ public final class SessionDriver {
     private func finish(ending: CompositionEnd, apply: ([Action]) -> Void) {
         finishing = true
         defer { finishing = false }
-        inputRevision &+= 1
         mutationDepth += 1
         let committed = session.commit()
         mutationDepth -= 1

@@ -64,7 +64,7 @@ public struct Session: Sendable {
     private var recent = ""
     /// 지금 marked text 의 문서 시작 위치 — homi 가 위치를 주어 다시 mark 한 뒤에만 안다 (`AppProfile.insertsWithComposing`).
     /// Mail 은 위치를 준 mark 뒤의 `markedRange` 를 한 음절 뒤로 답하고 제자리 mark 동안 그 값을 유지한다 (docs/apps/mail.md).
-    /// 그래서 같은 mark 를 제자리에서 고치는 자모·Backspace 동안 이 값을 쓰고, 그 밖의 모든 일에서 버린다.
+    /// 같은 조합이 남아 있으면 한자 후보를 보거나 취소해도 보존한다. 조합이 끝나거나 다른 음절로 넘어갈 때만 버린다.
     private var markStart: Int?
     /// 한자 후보를 고르는 중이면 그 상태.
     private var choosing: Choosing? {
@@ -115,6 +115,8 @@ public struct Session: Sendable {
     /// 조합 중인 글자.
     public var composing: String { composer.composing }
     public var hasCandidates: Bool { choosing != nil }
+    /// 앞서 친 글자가 이후 mark·insert 에 다시 쓰일 수 있는 동안 기록 보호를 이어 간다.
+    var hasRecordingContext: Bool { !recent.isEmpty || hasCandidates || !composing.isEmpty }
 
     /// key 하나를 처리한다. `profile` 은 이 입력칸의 app 규칙 (`AppRules`).
     /// app 에게 묻는 것 — `SessionDriver` 의 경계 안에서 실행한다. ⌥↩ 때 둘:
@@ -136,8 +138,6 @@ public struct Session: Sendable {
         _ key: KeyEvent, mode: Mode, profile: AppProfile, selectedText: () -> String? = { nil },
         textBefore: (Int) -> (text: String, end: Int)? = { _ in nil }, markedStart: () -> Int? = { nil }
     ) -> Outcome {
-        let knownStart = markStart
-        markStart = nil  // 아래 두 곳(제자리 mark)에서만 다시 이어 간다
         if profile.passThrough {
             // 한/영 전환 없는 app — 전환도 조합도 하지 않는다. (조합이 남아 있을 수 없지만, 있다면 잃지 않게 확정한다.)
             return Outcome(handled: false, actions: commit(), mode: mode)
@@ -166,8 +166,9 @@ public struct Session: Sendable {
                 if !recent.isEmpty { recent.removeLast() }  // app 이 확정된 글자 하나를 지운다
                 return Outcome(handled: false, actions: [], mode: mode)
             }
-            if !composer.composing.isEmpty { markStart = knownStart }  // 같은 mark 를 제자리에서 고친다
-            return Outcome(handled: true, actions: [.mark(composer.composing)], mode: mode)
+            let composing = composer.composing
+            if composing.isEmpty { markStart = nil }
+            return Outcome(handled: true, actions: [.mark(composing)], mode: mode)
         }
         guard let jamo = Dubeolsik.jamo(keyCode: key.keyCode, shift: key.modifiers.contains(.shift)) else {
             // Space·Return·문장부호·화살표…: 확정하고, 문자는 아래 layout 이 만들게 넘긴다.
@@ -176,17 +177,21 @@ public struct Session: Sendable {
         let committed = composer.type(jamo)
         remember(committed)
         let composing = composer.composing
-        if committed.isEmpty {
-            markStart = knownStart  // 같은 mark 를 제자리에서 고친다 — 새 조합이면 아직 모른다
-        } else if !composing.isEmpty, profile.insertsWithComposing, let start = knownStart ?? markedStart() {
+        guard !committed.isEmpty else { return Outcome(handled: true, actions: [.mark(composing)], mode: mode) }
+        if !composing.isEmpty, profile.insertsWithComposing, let start = markStart ?? markedStart() {
             // 앞 음절만 가진 중간 순간을 문서에 남기지 않는다 — 함께 넣고 현재 음절만 그 자리에 다시 mark (`AppProfile.insertsWithComposing`).
             // insert 는 위치 없이 marked text 를 대신하므로 두 음절은 `start` 에서 시작한다. 다시 mark 한 위치는 기억한다 (`markStart`).
             let range = NSRange(location: start + committed.utf16.count, length: composing.utf16.count)
             markStart = range.location
             return Outcome(handled: true, actions: [.insert(committed + composing), .markCommitted(composing, range: range)], mode: mode)
         }
-        let actions: [Action] = committed.isEmpty ? [] : [.insert(committed)]
-        return Outcome(handled: true, actions: actions + [.mark(composer.composing)], mode: mode)
+        markStart = nil
+        return Outcome(handled: true, actions: [.insert(committed), .mark(composing)], mode: mode)
+    }
+
+    private mutating func flushComposition() -> String {
+        markStart = nil
+        return composer.flush()
     }
 
     /// 확정된 한글을 기억한다 — 한글 음절이 아닌 것이 확정되면 단어가 끊긴다.
@@ -215,11 +220,12 @@ public struct Session: Sendable {
             guard !candidates.isEmpty else { return consume }
             return open(Choosing(target: .composing, options: [.init(word: composing, candidates: candidates)]))
         }
-        guard profile.convertsEnteredText, let text = selectedText(), !text.isEmpty,
-            text.unicodeScalars.allSatisfy(\.isHangulSyllable)
-        else { return nil }
+        guard profile.convertsEnteredText, let text = selectedText(), !text.isEmpty else { return nil }
+        // 사전은 NFC 다. mark 와 취소에 쓰는 원문은 분해형의 UTF-16 길이까지 그대로 둔다.
+        let lookup = text.precomposedStringWithCanonicalMapping
+        guard lookup.unicodeScalars.allSatisfy(\.isHangulSyllable) else { return nil }
         // 선택한 한글이면 후보가 없어도 먹는다 — app 에 넘기면 많은 app 이 선택 영역을 줄바꿈으로 바꿔 버린다.
-        let candidates = hanja.candidates(for: text)
+        let candidates = hanja.candidates(for: lookup)
         guard !candidates.isEmpty else { return consume }
         // 선택 영역에서 조합을 시작한다 — 선택 영역에 한글을 칠 때와 같은 길이다 (위치를 주지 않는다).
         return open(Choosing(target: .selection, options: [.init(word: text, candidates: candidates)]), [.mark(text)])
@@ -241,12 +247,14 @@ public struct Session: Sendable {
         guard let longest = options.first, longest.word.count > current.count else { return nil }
         let committed = longest.word.count - current.count
         guard let found = textBefore(committed) else { return nil }
-        guard found.text == String(recent.suffix(committed)) else {
+        // 위치를 준 mark 뒤에는 앞 글자의 끝이 한 칸 밀릴 수 있다. 같은 음절이 반복되면 글자만으로 걸러지지 않는다.
+        if let markStart, found.end != markStart { return nil }
+        guard found.text.utf16.elementsEqual(recent.suffix(committed).utf16) else {
             recent = ""  // app 의 글자가 기억과 다르다 — 커서가 homi 모르게 움직였다
             return nil
         }
         let end = found.end + current.utf16.count  // 조합 중인 글자를 확정한 뒤의 끝
-        remember(composer.flush())
+        remember(flushComposition())
         let state = Choosing(target: .committed(end: end), options: options)
         return open(state, (current.isEmpty ? [] : [.insert(current)]) + [Self.mark(state.current.word, endingAt: end)])
     }
@@ -322,7 +330,6 @@ public struct Session: Sendable {
         mode: Mode, profile: AppProfile, selectedText: () -> String? = { nil },
         textBefore: (Int) -> (text: String, end: Int)? = { _ in nil }
     ) -> Outcome? {
-        markStart = nil
         guard !profile.passThrough else { return nil }
         if choosing != nil { return again(mode: mode) }
         guard mode == .korean else { return nil }
@@ -342,7 +349,7 @@ public struct Session: Sendable {
         guard let state = choosing else { return Outcome(handled: true, actions: [], mode: mode) }
         choosing = nil
         recent = ""  // 한자 뒤로는 새 단어다
-        _ = composer.flush()  // 조합 중인 글자였다면 한자가 대신한다
+        _ = flushComposition()  // 조합 중인 글자였다면 한자가 대신한다
         return Outcome(
             handled: true, actions: [.hideCandidates, .insert(state.current.candidates[index].hanja)], mode: mode)
     }
@@ -379,8 +386,7 @@ public struct Session: Sendable {
         let closing: [Action] = choosing.map { [.hideCandidates] + $0.restore } ?? []
         choosing = nil
         recent = ""
-        markStart = nil
-        let text = composer.flush()
+        let text = flushComposition()
         return closing + (text.isEmpty ? [] : [.insert(text)])
     }
 }

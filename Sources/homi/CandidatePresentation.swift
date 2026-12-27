@@ -17,6 +17,7 @@ protocol CandidateDisplaying: AnyObject {
 /// 후보 표시의 실행 순서만 분리한다. 위치는 Client 가 동기 event 안에서 구해 넘긴다.
 nonisolated struct CandidatePresentation {
     typealias Work = @MainActor @Sendable () -> Void
+    private let revision: UInt64
     private weak var owner: (any CandidateOwner)?
     private let panel: @MainActor @Sendable () -> any CandidateDisplaying
     private let isActive: @MainActor @Sendable (any CandidateOwner) -> Bool
@@ -26,27 +27,26 @@ nonisolated struct CandidatePresentation {
          panel: @escaping @MainActor @Sendable () -> any CandidateDisplaying = { CandidatePanel.shared },
          isActive: @escaping @MainActor @Sendable (any CandidateOwner) -> Bool = { ActiveInputSession.controller === $0 },
          enqueue: @escaping (@escaping Work) -> Void = { work in Task { @MainActor in work() } }) {
+        revision = owner.candidateRevision
         self.owner = owner
         self.panel = panel
         self.isActive = isActive
         self.enqueue = enqueue
     }
 
-    func show(_ candidates: [Candidate], selected: Int, below line: NSRect) {
-        guard let owner else { return }
-        let revision = owner.candidateRevision
+    func show(_ candidates: [Candidate], selected: Int, below caretLine: () -> NSRect) {
+        guard owner?.candidateRevision == revision else { return }
+        let line = caretLine()
         let panel = panel, isActive = isActive
-        whenIdle { owner in
+        whenIdle { [revision] owner in
             guard owner.candidateRevision == revision, owner.hasCandidates, isActive(owner) else { return }
             panel().show(candidates, selected: selected, below: line, owner: owner)
         }
     }
 
     func hide() {
-        guard let owner else { return }
-        let revision = owner.candidateRevision
         let panel = panel
-        whenIdle { owner in
+        whenIdle { [revision] owner in
             guard owner.candidateRevision == revision, !owner.hasCandidates else { return }
             panel().hide(owner: owner)
         }

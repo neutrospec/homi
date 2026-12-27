@@ -113,6 +113,28 @@ func selectedWord() {
     #expect(picked == Outcome(handled: true, actions: [.hideCandidates, .insert("漢字")], mode: .korean))
 }
 
+@Test("선택한 분해형 한글은 사전에서만 완성형으로 찾고 취소하면 원문을 그대로 남긴다",
+    arguments: ["한자".decomposedStringWithCanonicalMapping, "한\u{110C}\u{1161}"])
+func selectedDecomposedWord(text: String) {
+    var session = Session(hanja: dictionary)
+    let opened = session.handle(optionReturn, mode: .korean, selectedText: { text })
+    guard opened.handled, case .mark(let marked) = opened.actions.first else {
+        Issue.record("분해형 선택 영역에서 후보를 열지 않았다")
+        return
+    }
+    // Swift String 의 == 는 NFC 와 NFD 를 구분하지 않는다.
+    #expect(marked.utf16.elementsEqual(text.utf16))
+    var picking = session
+    let picked = choose("漢字", from: opened, &picking)
+    #expect(picked?.actions == [.hideCandidates, .insert("漢字")])
+    let cancelled = session.handle(KeyEvent(keyCode: KeyCode.escape), mode: .korean)
+    guard case .insert(let restored) = cancelled.actions.last else {
+        Issue.record("취소 때 선택 원문을 복원하지 않았다")
+        return
+    }
+    #expect(restored.utf16.elementsEqual(text.utf16))
+}
+
 @Test("선택한 단어를 고르지 않고 끝내면 그 한글을 그대로 확정한다 — ESC, 다른 key, 입력칸 떠나기")
 func selectedWordRestored() {
     var cancelled = Session(hanja: dictionary)
@@ -138,10 +160,11 @@ func selectedWordInTerminal() {
     #expect(outcome == Outcome(handled: false, actions: [], mode: .korean))
 }
 
-@Test("선택한 한글에 후보가 없어도 ⌥↩ 는 먹는다 — 넘기면 app 이 선택 영역을 줄바꿈으로 바꾼다")
-func selectedWithoutCandidates() {
+@Test("선택한 한글에 후보가 없어도 ⌥↩ 는 먹는다 — 넘기면 app 이 선택 영역을 줄바꿈으로 바꾼다",
+    arguments: ["홙홙", "홙홙".decomposedStringWithCanonicalMapping])
+func selectedWithoutCandidates(text: String) {
     var session = Session(hanja: dictionary)
-    let outcome = session.handle(optionReturn, mode: .korean, selectedText: { "홙홙" })
+    let outcome = session.handle(optionReturn, mode: .korean, selectedText: { text })
     #expect(outcome == Outcome(handled: true, actions: [], mode: .korean))
 }
 
@@ -220,6 +243,14 @@ func recentWordMismatch() {
         return
     }
     #expect(list.first?.hanja == dictionary.candidates(for: "자").first?.hanja)
+    #expect(session.composing == "자")
+}
+
+@Test("앞 글자의 UTF-16 길이가 다르면 같은 한글로 보여도 그 위치에 단어를 쓰지 않는다")
+func recentWordDecomposedReply() {
+    var session = hanjaSession(typing: "gkswk")
+    let opened = session.handle(optionReturn, mode: .korean, textBefore: document("한".decomposedStringWithCanonicalMapping))
+    #expect(opened.actions == [.showCandidates(dictionary.candidates(for: "자"), selected: 0)])
     #expect(session.composing == "자")
 }
 

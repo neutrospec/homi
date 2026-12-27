@@ -16,10 +16,40 @@ nonisolated func record(_ event: String) {
     recorder.withLock { $0.record(event) }
 }
 
-/// 친 key·글자가 딸린 기록. 보안 입력이 켜진 동안에는 그 내용을 memory 에도 담지 않는다 (`Recorder.line`).
-/// 보안 입력은 session 전역이라 다른 process 가 켠 동안의 평범한 입력도 빠진다. 상태를 한 번 읽는 데 12ns 다 (2026-11-16) — key 처리 안에서 읽는다.
-nonisolated func record(_ event: String, typed: @autoclosure () -> String) {
-    record(Recorder.line(event, typed: typed(), secure: IsSecureEventInputEnabled()))
+/// controller 마다 그 입력 흐름에서 나온 key·글자의 기록을 맡는다.
+nonisolated final class InputRecording {
+    private let secure: () -> Bool
+    private let append: (String) -> Void
+    private let onSecure: () -> Void
+    private var protected = false
+
+    init(secure: @escaping () -> Bool = { IsSecureEventInputEnabled() }, append: @escaping (String) -> Void = record,
+         onSecure: @escaping () -> Void = {}) {
+        self.secure = secure
+        self.append = append
+        self.onSecure = onSecure
+    }
+
+    /// app ID 를 묻는 중에도 보안 입력이 풀릴 수 있어 handle 첫머리에서 본다.
+    /// 지난 입력에서 온 글자가 없고, 종료·client 호출을 포함한 바깥 event 도 없을 때만 보호를 푼다.
+    /// 중첩 호출에서는 Session 이 inout 으로 사용 중일 수 있다.
+    func beginEvent(in driver: SessionDriver, continuingModifier: Bool = false) {
+        if protected && !continuingModifier && !driver.isHandlingEvent && !driver.hasRecordingContext {
+            protected = false
+        }
+        observeSecureInput()
+    }
+
+    private func observeSecureInput() {
+        guard secure() else { return }
+        protected = true
+        onSecure()
+    }
+
+    func write(_ event: String, typed: @autoclosure () -> String) {
+        observeSecureInput()
+        append(Recorder.line(event, typed: typed(), secure: protected))
+    }
 }
 
 /// 기록을 ~/Library/Logs/homi/ 에 쓰고 그 경로를 돌려준다.

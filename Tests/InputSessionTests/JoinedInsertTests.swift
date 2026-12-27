@@ -44,10 +44,7 @@ func joinedInsertFallback(scenario: String) {
 
 @Test("함께 넣은 뒤에도 방금 친 단어의 기억은 같다 — ⌥↩ 가 같은 단어를 본다")
 func joinedInsertKeepsRecentWord() {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("homi-joined-\(UUID().uuidString).txt")
-    defer { try? FileManager.default.removeItem(at: url) }
-    try! "한자:漢字:한나라의 글자\n".write(to: url, atomically: true, encoding: .utf8)
-    var session = Session(hanja: try! HanjaDictionary(contentsOf: url))
+    var session = Session(hanja: dictionary)
     for letter in "gkswk" {  // 한자 — 한 확정, 자 조합 중
         _ = session.handle(key(letter), mode: .korean, profile: mail, markedStart: { 0 })
     }
@@ -71,7 +68,7 @@ private final class Modes: ModeStore {
 /// Mail 의 가설을 넣었다 — mark 없는 text change 때 caret 까지를 prefix 로 저장하고, completion 은 대기 시작 때 얼린 그 prefix 로
 /// 결과의 첫 후보를 채우거나(꼬리를 선택), 결과가 없으면 prefix 로 되돌린다. 실제 Mail 구현의 확정이 아니다.
 private final class Recipient: InputClient {
-    let driver = SessionDriver()
+    let driver = SessionDriver(hanja: dictionary)
     let modes = Modes()
     var profile: AppProfile
     lazy var coordinator = InputCoordinator(driver: driver, modes: modes, profile: { [unowned self] _ in self.profile },
@@ -93,15 +90,24 @@ private final class Recipient: InputClient {
     init(profile: AppProfile) { self.profile = profile }
 
     func bundleIdentifier() -> String? { "mail.tests" }
-    func selectedText() -> String? { nil }
-    func textBefore(_ count: Int) -> (text: String, end: Int)? { nil }
+    func selectedText() -> String? {
+        guard selection.length > 0 else { return nil }
+        return (text as NSString).substring(with: selection)
+    }
+    private var markLocation: Int? { reportsMailMarkedRange ? reportedStart : marked?.location }
+    func textBefore(_ count: Int) -> (text: String, end: Int)? {
+        guard marked != nil || selection.length == 0 else { return nil }
+        let end = markLocation ?? selection.location
+        guard textEngine, end >= count, end <= text.utf16.count else { return nil }
+        return ((text as NSString).substring(with: range(end - count, count)), end)
+    }
     func markedStart(while isCurrent: () -> Bool) -> Int? {
         markedQueries += 1
         let callback = onMarkedQuery
         onMarkedQuery = nil
         callback?()
-        guard isCurrent(), textEngine, let marked else { return nil }
-        return reportsMailMarkedRange ? reportedStart : marked.location
+        guard isCurrent(), textEngine, marked != nil else { return nil }
+        return markLocation
     }
     func apply(_ actions: [Action]) {
         driver.submission.withActions(actions) {
@@ -332,4 +338,90 @@ func recipientPendingEndDisablesJoin() {
     #expect(host.explicitMarks == 1)
     #expect(host.text == "최효주" && host.marked == nil)
     #expect(host.driver.composing.isEmpty)
+}
+
+// MARK: - 한자와 다시 mark 한 위치
+
+@Test("분해형 한글을 선택하면 원래 UTF-16 범위에만 후보를 적용한다", arguments: [true, false])
+func recipientHanjaSelection(pick: Bool) {
+    let host = Recipient(profile: mail)
+    let original = "한자".decomposedStringWithCanonicalMapping
+    host.text = "🙂" + original + "X"
+    host.selection = range(2, original.utf16.count)
+    host.coordinator.keyDown(optionReturn, client: host)
+    #expect(host.driver.hasCandidates && host.marked == range(2, original.utf16.count))
+    #expect(host.markedText.utf16.elementsEqual(original.utf16))
+    host.coordinator.keyDown(pick ? digit(1) : KeyEvent(keyCode: KeyCode.escape), client: host)
+    let expected = pick ? "漢字" : original
+    #expect(host.text.utf16.elementsEqual(("🙂" + expected + "X").utf16))
+    #expect(host.marked == nil && host.selection == range(2 + expected.utf16.count, 0))
+}
+
+@Test("같은 음절이 반복돼도 위치가 어긋난 단어를 다시 mark 하지 않는다", arguments: ["", "X"], [false, true])
+func recipientHanjaRepeated(suffix: String, pick: Bool) {
+    let host = Recipient(profile: mail)
+    host.reportsMailMarkedRange = true
+    host.text = suffix
+    host.type("rkrk")  // 가가 — 둘째 가를 첫째로 잘못 읽어도 글자는 같다
+    let opened = host.coordinator.keyDown(optionReturn, client: host)
+    guard opened.handled, case .showCandidates(let candidates, 0) = opened.actions.first,
+        let first = candidates.first else {
+        Issue.record("한 음절의 후보만 열려야 한다")
+        return
+    }
+    #expect(candidates == dictionary.candidates(for: "가"))
+    #expect(host.text == "가가" + suffix && host.marked == range(1, 1))
+    #expect(host.selection == range(2, 0))
+    host.coordinator.keyDown(pick ? digit(1) : KeyEvent(keyCode: KeyCode.escape), client: host)
+    #expect(!host.driver.hasCandidates)
+    #expect(host.text == (pick ? "가" + first.hanja : "가가") + suffix)
+    #expect(host.marked == (pick ? nil : range(1, 1)))
+    #expect(host.selection == range(2, 0))
+}
+
+@Test("한자 key 가 같은 조합을 남기면 다음 음절도 기억한 자리에 쓴다",
+    arguments: ["escape", "tap", "move", "otherKey", "noCandidate", "jamo"], ["", "X"])
+func recipientHanjaKeepsMark(scenario: String, suffix: String) {
+    let host = Recipient(profile: mail)
+    host.reportsMailMarkedRange = true
+    host.text = suffix
+    switch scenario {
+    case "jamo": host.type("rkE")  // 가ㄸ
+    case "noCandidate": host.type("rkEk")  // 가따
+    default: host.type("rksk")  // 가나
+    }
+    if scenario == "tap" {
+        host.profile.hanjaKey = .rightOption
+        host.coordinator.modifiersChanged(client: host, action: { _, _ in .hanja })
+    } else {
+        let outcome = host.coordinator.keyDown(optionReturn, client: host)
+        #expect(outcome.handled)
+    }
+    let noCandidate = scenario == "jamo" || scenario == "noCandidate"
+    #expect(host.driver.hasCandidates == !noCandidate)
+    if scenario == "move" { host.coordinator.keyDown(KeyEvent(keyCode: KeyCode.down), client: host) }
+    if !noCandidate && scenario != "otherKey" {
+        host.coordinator.keyDown(KeyEvent(keyCode: KeyCode.escape), client: host)
+    }
+    host.type(scenario == "jamo" ? "kek" : "ek")
+    #expect(!host.driver.hasCandidates && host.driver.composing == "다")
+    #expect(host.text == (noCandidate ? "가따다" : "가나다") + suffix)
+    #expect(host.marked == range(2, 1) && host.selection == range(3, 0))
+    #expect(host.markedQueries == 1)
+}
+
+@Test("한자 확정 또는 단어 변환으로 원래 조합이 끝나면 다음 위치를 다시 묻는다", arguments: [true, false])
+func recipientHanjaForgetsEndedMark(single: Bool) {
+    let host = Recipient(profile: mail)
+    host.reportsMailMarkedRange = single
+    host.text = "🙂X"
+    host.selection = range(2, 0)
+    host.type("gkswk")  // 한자
+    host.coordinator.keyDown(optionReturn, client: host)
+    #expect(host.marked == (single ? range(3, 1) : range(2, 2)))
+    host.coordinator.keyDown(single ? digit(1) : KeyEvent(keyCode: KeyCode.escape), client: host)
+    host.type("rksk")
+    #expect(host.text == (single ? "🙂한子가나X" : "🙂한자가나X"))
+    #expect(host.marked == range(5, 1) && host.selection == range(6, 0))
+    #expect(host.markedQueries == 2)
 }

@@ -29,20 +29,23 @@ extension ModifierEvent {
 
 /// IMK 의 client proxy 에 Session 이 정한 일을 한다.
 /// replacementRange 는 NSNotFound — 문서 위치를 믿지 않는다 (AGENTS.md 결정 5).
-/// 예외는 `markCommitted` 하나: ⌥↩ 가 방금 친 단어를 바꿀 때, 교체를 제대로 받는 client 에서 그 자리 글자를 확인한 뒤에만.
+/// 예외는 `markCommitted` — 방금 친 단어의 한자 변환과 Mail 에서 함께 넣은 음절을 다시 mark 할 때다.
 nonisolated struct Client: InputClient {
     let proxy: any IMKTextInput & NSObjectProtocol
     /// app ID 를 질의한 proxy 자체다. 같은 입력칸이나 focus 를 뜻하지 않는다.
     var appIDSource: AnyObject? { proxy as AnyObject }
     weak var owner: HomiInputController?
+    private let recording: InputRecording?
     private let traceOverride: ClientTrace?
-    private let candidatesOverride: CandidatePresentation?
+    private let candidatesOverride: (() -> CandidatePresentation)?
     private let submissionOverride: CompositionSubmission?
 
     init(proxy: any IMKTextInput & NSObjectProtocol, owner: HomiInputController? = nil, trace: ClientTrace? = nil,
-         candidates: CandidatePresentation? = nil, submission: CompositionSubmission? = nil) {
+         candidates: (() -> CandidatePresentation)? = nil, submission: CompositionSubmission? = nil,
+         recording: InputRecording? = nil) {
         self.proxy = proxy
         self.owner = owner
+        self.recording = recording ?? owner?.recording
         self.traceOverride = trace
         self.candidatesOverride = candidates
         self.submissionOverride = submission
@@ -50,7 +53,7 @@ nonisolated struct Client: InputClient {
 
     private var trace: ClientTrace? { traceOverride ?? owner?.clientTrace }
     private var submission: CompositionSubmission? { submissionOverride ?? owner?.compositionSubmission }
-    private var candidatePresentation: CandidatePresentation? { candidatesOverride ?? owner.map { CandidatePresentation(owner: $0) } }
+    private var candidatePresentation: CandidatePresentation? { candidatesOverride?() ?? owner.map { CandidatePresentation(owner: $0) } }
 
     private static let nowhere = NSRange(location: NSNotFound, length: 0)
 
@@ -69,35 +72,42 @@ nonisolated struct Client: InputClient {
     }
 
     private func apply(_ actions: [Action], batch: ClientTrace.Batch?) {
+        // 후보와 같은 결과에 든 insert·mark 도 새 입력을 부를 수 있다. 첫 client 호출 전에 표시할 세대를 잡는다.
+        let presentsCandidates = actions.contains {
+            switch $0 {
+            case .showCandidates, .hideCandidates: true
+            default: false
+            }
+        }
+        let presentation = presentsCandidates ? candidatePresentation : nil
         for (index, action) in actions.enumerated() {
             let planned = batch?.call(at: index)
             submission?.willApply(action)
             switch action {
             case .mark(let text):
-                record("  mark", typed: "\"\(text)\"")
+                recording?.write("  mark", typed: "\"\(text)\"")
                 let caret = NSRange(location: (text as NSString).length, length: 0)
                 call("mark", planned: planned, kind: .mark) {
                     proxy.setMarkedText(text, selectionRange: caret, replacementRange: Self.nowhere)
                 }
             case .markCommitted(let text, let range):
-                record("  mark", typed: "\"\(text)\" over {\(range.location),\(range.length)}")
+                recording?.write("  mark", typed: "\"\(text)\" over {\(range.location),\(range.length)}")
                 let caret = NSRange(location: (text as NSString).length, length: 0)
                 call("markCommitted", planned: planned, kind: .mark) {
                     proxy.setMarkedText(text, selectionRange: caret, replacementRange: range)
                 }
             case .insert(let text):
-                record("  insert", typed: "\"\(text)\"")
+                recording?.write("  insert", typed: "\"\(text)\"")
                 // {NSNotFound, NSNotFound} 실험은 Chrome 의 실패를 해결하지 못했다. 기존 range 로 복귀한다.
                 call("insert", planned: planned, kind: .insert) {
                     proxy.insertText(text, replacementRange: Self.nowhere)
                 }
             case .showCandidates(let candidates, let selected):
-                record("  candidates \(selected)/\(candidates.count)")
-                let line = caretLine()  // key 처리 도중에 묻는다 — ModeHUD 와 같은 이유
-                candidatePresentation?.show(candidates, selected: selected, below: line)
+                recording?.write("  candidates", typed: "\(selected)/\(candidates.count)")
+                presentation?.show(candidates, selected: selected, below: caretLine)
             case .hideCandidates:
                 record("  candidates hidden")
-                candidatePresentation?.hide()
+                presentation?.hide()
             case .layout(let id):
                 record("  layout \(id)")
                 call("layout", planned: planned, kind: .layout) { proxy.overrideKeyboard(withKeyboardNamed: id) }
@@ -127,14 +137,18 @@ extension Client {
     nonisolated func bundleIdentifier() -> String? { call("bundleIdentifier") { proxy.bundleIdentifier() } }
 
     /// 선택 영역의 글자 — ⌥↩ 로 단어를 한자로 바꿀 때만, key 처리 도중에 묻는다. 없거나 너무 길면 nil.
-    nonisolated func selectedText() -> String? { selectedText(while: { true }) }
+    nonisolated func selectedText() -> String? { try? selectedText(while: { true }) }
 
-    nonisolated func selectedText(while isCurrent: () -> Bool) -> String? {
+    private struct InconsistentSelection: Error {}
+
+    nonisolated func selectedText(while isCurrent: () -> Bool) throws -> String? {
         guard isCurrent() else { return nil }
         let range = call("selectedRange") { proxy.selectedRange() }
         guard isCurrent(), range.location != NSNotFound, range.length > 0, range.length <= 40 else { return nil }
         let text = call("selectedSubstring") { proxy.attributedSubstring(from: range)?.string }
         guard isCurrent() else { return nil }
+        // 선택은 있는데 원문을 신뢰할 수 없다. "선택 없음" 으로 넘기면 ⌥↩ 가 선택을 지울 수 있다.
+        guard let text, text.utf16.count == range.length else { throw InconsistentSelection() }
         return text
     }
 
@@ -160,7 +174,7 @@ extension Client {
         let text = call("precedingSubstring") {
             proxy.attributedSubstring(from: NSRange(location: end - count, length: count))?.string
         }
-        guard isCurrent(), let text else { return nil }
+        guard isCurrent(), let text, text.utf16.count == count else { return nil }
         return (text, end)
     }
 

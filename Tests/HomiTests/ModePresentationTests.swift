@@ -104,10 +104,9 @@ func modePresentationWaitsForEvent() {
         #expect(outcome.handled && host.owner.driver.composing == "ㅎ")
     }
     #expect(host.queue.work.count == 1)
-    let revision = host.owner.driver.inputRevision
     host.queue.run()
     #expect(host.display.shows.map(\.0) == ["한"])
-    #expect(host.owner.driver.composing == "ㅎ" && host.owner.driver.inputRevision == revision)
+    #expect(host.owner.driver.composing == "ㅎ")
     #expect(caretQueries == 1)
 }
 

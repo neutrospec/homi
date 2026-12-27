@@ -53,6 +53,18 @@ private final class ActivationHost: InputClient {
 
     func activate() { _ = coordinator.activate() }
 
+    /// 한 번 재활성화하고, 같은 칸의 선택을 재확인할 때는 그 원문만 돌려준다.
+    /// 재확인 중 또 재활성화되는 경우는 preparedSelectionRepeatedReactivation 이 검사한다.
+    func reactivateOnceDuringSelection() {
+        selection = { [unowned self] in
+            #expect(!self.driver.isMutatingSession)
+            self.selection = { "한자" }
+            self.deactivate()
+            self.activate()
+            return "한자"
+        }
+    }
+
     func bundleIdentifier() -> String? {
         #expect(!modes.accessing)
         let callback = onBundleID
@@ -184,11 +196,7 @@ func activationDuringInsert() {
 func activationDuringSelectionQuery() {
     let host = ActivationHost()
     host.toggle()
-    host.selection = {
-        host.deactivate()
-        host.activate()
-        return "한자"
-    }
+    host.reactivateOnceDuringSelection()
     host.send(optionReturn)
     #expect(host.driver.hasCandidates)
     #expect(host.memory.mode(for: startingApp) == .korean)
@@ -292,6 +300,77 @@ func activationWithLateClientAfterToggle() {
     #expect(host.memory.mode(for: startingApp) == .korean)
 }
 
+@Test("activation: ID 확인 전 다른 controller 가 fallback app 을 전환해도 실제 app 의 조합·전환은 이어 간다",
+    arguments: [false, true])
+func activationTransfersOriginalMode(toggled: Bool) {
+    let modes = ActivationModes()
+    let first = ActivationHost(clientApp: nil, modes: modes)
+    let other = ActivationHost(clientApp: fallbackApp, modes: modes)
+    other.appProfile = { _ in AppProfile() }
+    first.memory.remember(.english, for: startingApp)
+    if toggled {
+        first.memory.remember(.english, for: fallbackApp)
+        first.toggle()
+    } else {
+        first.type("g")
+        #expect(first.marked == "ㅎ")
+    }
+    other.toggle()
+    #expect(first.memory.mode(for: fallbackApp) == .english)
+    first.clientApp = startingApp
+    first.type(toggled ? "gk" : "k")
+    #expect(first.text.isEmpty && first.marked == "하")
+    #expect(first.memory.mode(for: startingApp) == .korean)
+    #expect(first.memory.mode(for: fallbackApp) == .english)
+    #expect(modes.saved.last?.mode(for: startingApp) == .korean)
+}
+
+@Test("activation: 늦은 ID 보정이 같은 app 의 새 전환을 덮지 않는다", arguments: [false, true])
+func activationRespectsNewerMode(sameAsFallback: Bool) {
+    let modes = ActivationModes()
+    let actual = sameAsFallback ? fallbackApp : startingApp
+    let first = ActivationHost(clientApp: nil, modes: modes)
+    let other = ActivationHost(clientApp: actual, modes: modes)
+    other.appProfile = { _ in AppProfile() }
+    first.type("g")
+    other.toggle()
+    first.clientApp = actual
+    let outcome = first.send(key("k"), passedText: "k")
+    #expect(!outcome.handled && outcome.mode == .english)
+    #expect(first.text == "ㅎk" && first.marked.isEmpty)
+    #expect(modes.memory.mode(for: actual) == .english)
+    #expect(modes.saved.count == 1)
+}
+
+@Test("activation: ID 없는 조합을 이어 친 것만으로 실제 app 에서 더 늦게 일어난 전환을 덮지 않는다")
+func activationKeepsOriginalChoiceOrder() {
+    let modes = ActivationModes()
+    let first = ActivationHost(clientApp: nil, modes: modes)
+    let other = ActivationHost(clientApp: startingApp, modes: modes)
+    other.appProfile = { _ in AppProfile() }
+    first.type("g")
+    other.toggle()
+    first.type("k")
+    #expect(first.marked == "하")
+    first.clientApp = startingApp
+    first.type("s")
+    #expect(first.text == "하s" && first.marked.isEmpty)
+    #expect(modes.memory.mode(for: startingApp) == .english)
+}
+
+@Test("activation: 새 시작은 ID 확인 전의 전환을 이어받지 않는다")
+func activationForgetsFallbackAfterNewStart() {
+    let host = ActivationHost(clientApp: nil)
+    host.memory.remember(.english, for: fallbackApp)
+    host.toggle()
+    host.deactivate()
+    host.activate()
+    host.clientApp = startingApp
+    host.type("g")
+    #expect(host.text == "g" && host.marked.isEmpty)
+    #expect(host.memory.mode(for: startingApp) == .english)
+}
+
 @Test("activation: ID 없는 영문 key 통과는 실제 app 의 한글 기억을 덮지 않는다")
 func activationLateClientAfterPassedKey() {
     let actual = "homi.tests.remembered-korean"
@@ -371,11 +450,11 @@ func activationLateClientAfterNewStartDuringQuery() {
     host.send(optionReturn)
     #expect(host.coordinator.needsStart)
     #expect(!host.driver.hasCandidates)
-    #expect(host.text == "한자")
+    #expect(host.text.isEmpty && host.marked.isEmpty)
     host.clientApp = startingApp
     host.type("g")
     #expect(host.memory.mode(for: startingApp) == .english)
-    #expect(host.text == "한자g")
+    #expect(host.text == "g")
     #expect(host.marked.isEmpty)
 }
 
@@ -383,11 +462,7 @@ func activationLateClientAfterNewStartDuringQuery() {
 func activationLateClientDuringContinuingQuery() {
     let host = ActivationHost(clientApp: nil)
     host.activate()
-    host.selection = {
-        host.deactivate()
-        host.activate()
-        return "한자"
-    }
+    host.reactivateOnceDuringSelection()
     host.send(optionReturn)
     #expect(!host.coordinator.needsStart)
     #expect(host.driver.hasCandidates)
@@ -516,12 +591,7 @@ func coordinatorMouseUsesBoundClient() {
 @Test("coordinator: modifier 한자 질의의 재활성화와 늦은 ID 를 함께 처리한다")
 func coordinatorModifierHanjaReentry() {
     let host = ActivationHost(clientApp: nil)
-    host.selection = {
-        #expect(!host.driver.isMutatingSession)
-        host.deactivate()
-        host.activate()
-        return "한자"
-    }
+    host.reactivateOnceDuringSelection()
     host.coordinator.modifiersChanged(client: host, action: { _, _ in .hanja })
     #expect(host.driver.hasCandidates)
     #expect(!host.coordinator.needsStart)
@@ -571,6 +641,28 @@ func coordinatorSharesOnlyModes() {
     #expect(first.text == "ㅎ")
     #expect(second.text == "ㄱa")
     #expect(second.marked.isEmpty)
+}
+
+@Test("coordinator: 첫 key 미도착과 직후 controller 교체를 구분하고 두 칸의 조합을 섞지 않는다",
+    arguments: [false, true])
+func coordinatorFirstKeyAndControllerChange(delivered: Bool) {
+    let modes = ActivationModes()
+    let first = ActivationHost(clientApp: "shared", modes: modes)
+    let second = ActivationHost(clientApp: "shared", modes: modes)
+    first.toggle()
+    if delivered {
+        let initial = first.send(key("g"))
+        #expect(initial.handled && initial.mode == .korean && first.marked == "ㅎ")
+    }
+    // 옛 칸의 종료보다 새 칸의 key 가 먼저 왔다. 같은 app 이라는 사실만으로 조합을 넘기지 않는다.
+    let vowel = second.send(key("k"))
+    #expect(vowel.handled && vowel.mode == .korean && second.marked == "ㅏ")
+    first.deactivate()
+    first.commit()
+    #expect(first.text == (delivered ? "ㅎ" : "") && first.marked.isEmpty)
+    #expect(second.text.isEmpty && second.marked == "ㅏ")
+    second.commit()
+    #expect(second.text == "ㅏ" && second.marked.isEmpty)
 }
 
 @Test("coordinator: 생성은 환경을 부르지 않고 activation 은 client 를 질의하지 않는다")
