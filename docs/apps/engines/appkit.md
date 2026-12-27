@@ -20,6 +20,10 @@ macOS 의 text 엔진이다. `NSTextInputClient` 의 기준 구현이라 다른 
   `macOS 27.0 · 2026-09-25 · probe run 3` 🔶
 - **Apple 두벌식은 이 엔진에서 marked text 없이 확정한 뒤 `insertText(replacementRange:)` 로 바꿔치기한다** — homi 가 피하는 방식이다 (결정 5).
   `macOS 27.0 · 2026-09-25 · probe run 1` ✅
+- **조합 중인 글자가 있는 채로 app 의 code 가 `NSTextField` 의 값을 바꾸면(`setStringValue:`·`setAttributedStringValue:`) AppKit 이 먼저 조합을 푼다.**
+  field editor 의 `unmarkText` 가 조합 중이던 글자를 보통 글자로 다시 넣으며 `controlTextDidChange` 를 내고, 그 뒤에야 `discardMarkedText` 로 입력기에 알린다.
+  값을 읽는 `stringValue` 와 `moveToEndOfLine:` 은 조합을 풀지 않는다. 입력기가 듣기 전의 알림이라 입력기 쪽에서 막을 수 없다 ([Calendar](../calendar.md)).
+  `macOS 27.2.1 · 2026-11-23 · 실험` ✅ — 창·IMK 없이 `setMarkedText` 로 만든 조합의 모델이다 (`build/calendar-title-20261123/model.swift`).
 
 ## homi 의 우회
 

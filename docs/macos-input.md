@@ -676,6 +676,9 @@ keyDown return     → insertText "글" repl={1,1} → doCommand insertNewline: 
 - 이 방식은 입력기가 문서 위치를 정확히 알고, client 가 `replacementRange` 를 정확히 지켜야 성립한다. 문서 model 이 복잡하거나 비동기인
   client(웹·Electron·terminal)에서 위치가 어긋나면 자모가 따로 확정된다 — **풀어쓰기와 같은 모양** 🔶.
   Telegram(NSTextView)에서 Apple 두벌식이 초성을 잃은 것(`아` → `ㅏ`, 주인)도 이 방식이 어긋난 모양으로 본다 — homi 로는 재현되지 않았다 🔶. 결정 5 의 근거다.
+- **풀림은 app 을 가리지 않았다** (2026-11-23 주인의 기억): 여러 app 에서 보였고, 한번 풀리기 시작하면 어느 app 으로 가도 풀렸다. homi 로 바꾼 뒤로는 기억에 없다.
+  app 하나의 늦은 답으로는 설명되지 않는다 — 어긋난 상태가 app 이 아니라 입력기 process 나 IMK 의 문서 질의 경로에 쌓였다고 본다 🔶 (기전 미확인).
+  그러니 "위치를 정확히 답하는 app(AppKit text 엔진)에서는 이 방식이 안전하다"고 보지 않는다 — [Calendar 의 추천 click](apps/calendar.md)을 이 방식으로 풀지 않는 까닭이다.
 - 이때 probe 에 기록된 질의는 `selectedRange`(key 마다 여러 번)·`hasMarkedText`·`validAttributesForMarkedText` 뿐이었고 문서 내용 질의는 없었다 (run 2).
   그러나 probe 는 입력기의 문서 질의를 보지 못한다 — [아래 대조](#probe-에-닿지-않는-입력기의-질의-2026-11-03). Apple 이 문서를 묻지 않는다는 증거로 쓰지 않는다.
   이 입력기는 app 의 text 를 cache 하는 비공개 IMK class 위에 있고 `unreliableApps` 같은 목록을 둔다 (조사 → `docs/research/app-compat-and-hangul.md` §3).
