@@ -45,18 +45,22 @@ func notJamo(keyCode: UInt16) {
     #expect(Dubeolsik.jamo(keyCode: keyCode, shift: true) == nil)
 }
 
-/// QWERTY 글자로 쓴 key 를 두벌식으로 친 화면. 대문자는 Shift.
+private let ansi: [Character: UInt16] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
+    "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35,
+    "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+]
+
+/// QWERTY 자리의 두벌식 자모. 대문자는 Shift.
+func qwertyJamo(_ key: Character) -> Jamo {
+    return Dubeolsik.jamo(keyCode: ansi[Character(key.lowercased())]!, shift: key.isUppercase)!
+}
+
 func typed(_ qwerty: String) -> String {
-    let ansi: [Character: UInt16] = [
-        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
-        "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35,
-        "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
-    ]
     var composer = Composer()
     var committed = ""
     for key in qwerty {
-        let jamo = Dubeolsik.jamo(keyCode: ansi[Character(key.lowercased())]!, shift: key.isUppercase)!
-        committed += composer.type(jamo)
+        committed += composer.type(qwertyJamo(key))
     }
     return committed + "｜" + composer.composing
 }
