@@ -3,10 +3,11 @@
 **homi** (`com.unocult.inputmethod.homi`) — macOS 한글 입력기. 주인 한 사람이 매일 쓰는 도구이고,
 목표는 **두벌식 한글 입력이 완벽하게 동작하는 것** 하나다. 기능을 늘리는 프로젝트가 아니다 — 잡다한 기능·옵션·변죽은 만들지 않는다.
 
-> **현재 (2026-11-17)**: M0–M4·M6·M7 을 주인이 확인했다. 지금은 M5 — 일상 사용과 app 호환성.
-> - **설치본**: 2026-11-17 02:07 KST, `/Library/Input Methods/homi.app` (root 소유). executable UUID `4AE30F64-BF20-3376-93EB-0131380E3939`,
->   서명 `homi code signing`, commit `d471e0b`. 제품 code 는 11-16 설치본(`d9e2723`)과 같아 UUID 도 같다 — 11-03 16:47 build 에 [보안 입력 중의 기록 제외](#작업-규칙)만 더한 것이다.
->   system 위치 전용으로 고친 `install.sh` 로 같은 자리에 다시 놓았다. Debug·Release 각각 389개 test 에서 known issue 1개 외 실패·warning 없음.
+> **현재 (2026-12-27)**: M0–M4·M6·M7 을 주인이 확인했다. 지금은 M5 — 일상 사용과 app 호환성.
+> - **설치본** 2026-12-27 17:27 KST, `/Library/Input Methods/homi.app` (root 소유), executable UUID `54F9FBE0-A637-3440-B1F2-5602C5210F8D`,
+>   서명 `homi code signing`. `d0bdd8c` 이후 [구조 재검토의 다섯 항목](docs/stability-review.md#구조-재검토-2026-12-27)을 적용했다.
+>   Debug·Release 각각 425개 test 에서 기존 known issue 1건 외 실패·warning 없음. [AppKit 검사](docs/apps/engines/appkit.md#분해형-한글-선택과-한자-2026-12-27)는
+>   교체 직후 첫 시도에서 조합 준비가 안 됐고 이후 기본 검사 4회와 한/영 왕복 검사가 통과했다. [Mail](docs/apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델) 실제 창과 일상 입력은 추가 관찰이 필요하다.
 > - **보안 입력 중에 ABC 로 밀려나던 증상**: 원인은 [설치 위치](docs/macos-input.md#보안-입력-문서의-secure-source-와-입력기의-설치-위치-2026-11-13-확인)였고 2026-11-15 에 `/Library/Input Methods` 로 옮겼다 (함정 14).
 >   재시동 뒤인 11-17 에 주인이 확인했다 — 보안 입력이 켜진 동안 새로 활성화한 문서(sandbox app 인 TextEdit 포함)에서 homi 가 유지되고 한글과 Caps Lock 전환이 된다
 >   ([기록](docs/macos-input.md#주인-확인-보안-입력-중에도-sandbox-app-에서-homi-가-유지된다-2026-11-17)). 남은 관찰은 [다음 작업](#다음-작업) 3번에 있다.
@@ -160,9 +161,10 @@ SwiftPM package 하나. `.xcodeproj` 는 두지 않는다 — build·test·설�
   첫 판별은 commitComposition 안에서 동기로 한다(app 당 ~1ms 의 directory 읽기). NSWorkspace 의 실행 app 목록은 시작 때 미리 만든다 — 그것이 cold 비용의 대부분(5–9ms)이었다.
   미확인은 부재로 cache 하지 않고, 새 renderer 이름의 발견만으로 호환 정책을 확대하지 않는다.
 - `Session` 은 할 일(`Action`) 목록을 돌려준다. `SessionDriver` 는 client 질의·상태 변경·목록 반영을 하나의 동기 경계로 감싼다 —
-  한자 질의는 Session 복사본의 준비와 원본 `inout` 밖 실제 질의로 나누고, 중첩 전이나 client ID·mode 현재값 변경 시 이전 요청을 취소한다.
-  질의·`insertText` 도중 들어오는 commit·deactivate 는 기존처럼 경계 끝에서 처리한다.
-- 입력 경계의 `inputRevision`과 후보 열기·갱신·닫기의 `candidateRevision`은 별개다. `CandidatePresentation`은 후보 세대와
+  한자·Mail 의 문서 질의는 Session 복사본의 준비와 원본 `inout` 밖 실제 질의로 나눈다. 중첩 전이·종료 대기·client ID 변경·해당 app 의 mode 변경이 있으면
+  옛 응답을 쓰지 않는다. 같은 질의 중 deactivate → activate 가 이어져도 명시적 위치는 버리고 선택은 원문을 한 번만 다시 확인한다.
+  기존 조합의 commit·deactivate 는 경계 끝에서 처리한다. 실제 ID 가 늦으면 `ModeActivation` 이 그때의 선택을 한 번만 옮기고 이후 전환을 우선한다.
+- 후보 열기·갱신·닫기의 `candidateRevision`은 첫 client 호출 전에 잡는다. `CandidatePresentation`은 후보 세대와
   owner·busy·active 조건으로 늦은 UI 를 검사한다. 무변화 modifier 는 후보를 취소하지 않고 UI Task 는 client 에 묻지 않는다.
 - `Info.plist` 는 한국어 mode 하나(`com.unocult.inputmethod.homi.korean`, `smKorean`)만 둔다 — 한/영은 homi 안의 모드라 system 에 알릴 일이 없다 (결정 4).
   비밀번호 칸에서는 system 이 ABC 로 바꾼다 (함정 7). mode 구성을 바꾸면 logout + input source 재추가가 필요하다.
@@ -286,7 +288,8 @@ SwiftPM package 하나. `.xcodeproj` 는 두지 않는다 — build·test·설�
 - **macOS 동작을 추측으로 코딩하지 않는다.** IMK·TIS 는 문서가 얇고 app 마다 다르게 군다 — 실험으로 확인하고 `docs/macos-input.md` 에 남긴다.
   결함을 고쳤다면 `docs/lessons.md` 에 증상·원인·증거·대응으로.
 - **입력 내용을 log·file 에 남기지 않는다.** 상태 전이·bundle ID 까지만 — key code 도 모이면 입력 내용이다 (key 는 memory 의 ring buffer 에만).
-  보안 입력이 켜진 동안에는 그 buffer 에도 key 와 글자를 담지 않고 있었다는 것만 남긴다 (`Recorder.line`, 2026-11-16).
+  보안 입력을 event 진입 또는 기록 시점에 관측하면 그 buffer 에도 key·수식키 번호·글자·후보 번호를 담지 않는다.
+  같은 controller 의 조합·최근 단어·후보에서 파생된 기록도 보호한다 (`InputRecording`·`Recorder.line`, 2026-12-27).
   타이핑은 곧 비밀번호이고 대화다. (예외: `probe` 는 test 창에 친 것만 `build/` 에 남긴다.)
 - IMK 층을 바꿨으면 설치해서 해당 app 에서 직접 확인하고, 무엇을 확인했는지 보고한다. `swift test` 통과만으로 "된다" 고 하지 않는다.
 - app 에 관해 알게 된 것은 그 app 의 원장(`docs/apps/<app>.md`)에 version·날짜·근거와 함께 적는다. `AppRules.swift` 를 바꾸기 전에 읽고, 바꾼 뒤에 갱신한다.

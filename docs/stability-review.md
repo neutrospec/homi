@@ -13,6 +13,56 @@
 완전한 입력을 위해 검증 범위를 넓히되, 관측하지 못한 경로를 해결했다고 세지 않는다. 현재 확인한 정상 동작을 보존하고,
 좁은 변경 하나마다 재현 test → 실제 app 확인 → 일상 사용의 관측으로 진행한다. 드문 경로의 제한을 명시하고 보류하는 것도 가능한 판단이다.
 
+## 구조 재검토 (2026-12-27)
+
+검토 기준은 `d0bdd8c`, macOS 27.3.1 (26C91), Swift 6.4.4 다. **다섯 항목을 주인이 모두 채택했고 교정본을 설치했다.**
+변경 전 반례와 교정 결과는 [교훈](lessons.md#조합과-그-결과를-언제까지-쓰는가-2026-12-27)에 모았다.
+
+### 계속 지킬 것과 고칠 것
+
+- **두벌식 엔진과 내부 한/영은 유지한다.** [Composer](../Sources/HangulCore/Composer.swift) 는 다음 자모가 오면 확정할 앞부분과 남길 음절을 결정한다.
+  일반 조합은 문서 위치 없이 그 음절만 client 가 관리하는 임시 글자(`marked text`)로 바꾼다. 전달된 전환과 다음 key 의 순서는 내부에서 정할 수 있다.
+  첫 key 가 IMK 에 닿았는지, 같은 입력칸에 남았는지는 별도의 문제다.
+- **Apple 방식으로 일괄 전환할 근거는 부족하다.** Apple 에서 여러 app 을 건너 지속된 자모 풀림의 원인은 미확정이다.
+  homi 가 확실히 제거한 것은 매 자모마다 문서 위치 응답을 맞춰야 하는 조건이다. [Calendar](apps/calendar.md)에서 추천이 한 음절 늦는 대가는 남는다.
+  이미 확정된 글자를 고치는 범위를 늘리기 전에 현재 두 예외가 겹치는 경로부터 안전하게 만든다.
+- **가장 큰 공백은 상태가 언제까지 유효한가다.** [Session](../Sources/InputSession/Session.swift) 이 조합·최근 단어·후보를,
+  [SessionDriver](../Sources/InputSession/SessionDriver.swift) 가 종료 요청을, [Client](../Sources/homi/Client.swift) 가 문서 질의와 전송을 맡는다.
+  이 분리는 유지하되, 위치·기록 허용 여부·후보 선택이 어느 입력에서 나왔는지를 값과 함께 넘긴다. 한 가지 전역 counter 로 합치면
+  단순 modifier 에 후보가 사라지고, 반대로 같은 controller 안의 입력칸 이동을 놓친다.
+
+### 채택한 다섯 항목과 적용 범위
+
+1. **원문과 기록 보호.** [Mail](apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델)의 두 명시적 교체 경로를 함께 검사한다.
+   위치가 충돌하면 현재 음절의 한자만 열고, 같은 음절이 남은 동안 위치를 기억한다. 선택한 분해형 한글은 사전에서만 NFC 로 찾는다.
+   [InputRecording](../Sources/homi/Record.swift)은 event 진입과 기록 순간에 보안 입력을 확인한다. 같은 조합·최근 단어·후보가 끝날 때까지
+   일반 key 도 일부 더 가릴 수 있다. 실제 비밀번호가 기록되거나 자동 저장됐다는 증거는 없다.
+2. **첫 key 와 입력칸.** [ModeActivation](../Sources/InputSession/ModeActivation.swift)은 실제 ID 가 늦을 때 선택한 mode 와 그 순서를 보관한다.
+   같은 app 의 더 늦은 변경이 우선이다. 첫 key 미도착, 받은 직후 controller 교체, 같은 controller 의 늦은 ID 를 별도 test 로 구분했다.
+   임의의 시간 내에 들어온 조합을 다음 칸으로 옮기지 않는다. [Telegram](apps/telegram.md#창-전환-뒤-초성-누락-2026-10-30-미해결) 증상의 원인은 미확인이다.
+3. **전환.** [CapsLockMapping](../Sources/homi/CapsLockMapping.swift)은 wake·전달 경로 변경과 쓰기 실패에도 마지막으로 확인한 외부 설정을 보존한다.
+   보안 입력을 관측하면 이전 modifier 증거를 폐기하고 중복 press 에서 첫 활동과 시각을 보존한다. 실물 설정 변경 없이 가짜 HID 와 관찰 기록으로 검사했다.
+   외부에서 같은 mapping 을 다시 쓴 경우, 두 관측 사이에만 생긴 공백은 구별할 수 없다.
+4. **문서 응답과 표시.** ⌥↩·수식키 한자·Mail 의 검사를 [한 곳](../Sources/InputSession/InputCoordinator.swift)에 두었다.
+   [SessionDriver](../Sources/InputSession/SessionDriver.swift)는 종료가 대기 중이면 새 변환을 중단한다. Mail 은 위치 없이 원래 key 를 처리한다.
+   선택 질의 중 deactivate → activate 가 끝난 경우에만 한 번 더 읽어 UTF-16 원문이 같고 다시 흔들리지 않을 때 쓴다. 앞 글자·mark 의 명시적 위치는 버린다.
+   아무 알림 없이 proxy 가 다른 칸을 가리키거나 두 칸의 선택이 동일하면 칸의 신원까지 증명할 수 없다.
+   사용처가 없어진 `inputRevision` 은 없앴다. 중첩 전이, 즉시 재활성화, 이미 전송한 mark, 후보 변경은 따로 검사한다.
+   후보 세대는 첫 client 호출 전에 잡는다. 평범한 조합·Backspace 의 문서 위치 질의와 activation 의 문서 질의는 여전히 0회다.
+5. **정식 회귀 검사.** [두벌식 전수 대조](../Tests/HangulCoreTests/InvariantTests.swift)에서 Unicode 표준 분해와 별도 두벌식 표를 쓴다.
+   빈 상태 1개·초성 19개·중성 21개·완성형 11,172개에서 각각 다음 자모 33종(370,029회), Backspace 41,277단계, 반복 확정을 검사한다.
+   [입력기 사례 조사](research/japanese-ime-recipes.md#다시-본-사례-2026-12-27)를 반영해 [두 칸](../Tests/InputSessionTests/PreparedInputTests.swift)과
+   [Mail 모델](../Tests/InputSessionTests/JoinedInsertTests.swift)에서 최종 문자열, mark, 선택, mode 와 key 처리 결과를 대조한다.
+
+### 검증과 보류
+
+- `swift build` 성공. Debug·Release 각각 389개에서 425개로 늘었다. [일반 key 재진입 가정](../Tests/HomiTests/InterleavingTests.swift)의 기존 known issue 1건 외 실패·warning 없음.
+- 17:27 KST, `/Library/Input Methods/homi.app` 교체. 서명 `homi code signing`, CDHash `c124e3cb2f9f123de5aabea9e96bfc6991d2cea7`, strict 검증 통과.
+  PID 60532 의 시작 log 와 executable UUID `54F9FBE0-A637-3440-B1F2-5602C5210F8D` 가 일치했다. `tis secure sources` 에서 homi 와 한국어 mode 는 secure 다.
+  보안 입력 자체를 켜는 실험은 하지 않았다. [설치 직후 준비 실패·기본 검사 4회 통과·한/영 왕복 검사](apps/engines/appkit.md#분해형-한글-선택과-한자-2026-12-27)를 함께 남긴다.
+- 첫 renderer 판별의 최악 지연과 resend 의 원래 queue 순서는 여전히 미확인이다. 늦은 확정이나 resend 대상을 늘리지 않았다.
+  로컬 `build/review-20261227/replay.zsh` 의 변경 전 반례 재현과 지금의 `swift test` 는 대상이 다르다.
+
 ## 후속 네 작업 (2026-11-01)
 
 주인이 아래 네 항목을 모두 처리할 작업으로 채택했다. **1 → 2 → 3 → 4 순서로 하나씩** 진행하며,

@@ -726,7 +726,8 @@ probe 의 bundle ID 에 Mail 규칙(`insertsWithComposing`)과 11-01 의 숫자 
 - **Mail 과 숫자까지 같다** ✅. 위치를 준 mark 뒤의 `markedRange` 는 선택 범위의 끝(= 실제 mark 한 음절 뒤)을 답하고, 이어지는 제자리 mark 동안 그 값을 유지하며,
   확정 뒤 새 조합에서는 다시 맞다. 위치 없는 mark 뒤의 답도 맞다. 자체 `NSTokenTextView` 를 in-process 로 직접 부른 11-01 대조가 맞았던 것은 IMK 경로를 거치지 않아서다.
 - **그러니 틀린 값의 주인은 Mail 이 아니라 IMK 경로다** ✅ (TSM 에 marked range event 가 없고, 분석가는 app process 쪽 IMK 다리의 계산으로 본다 — 어느 쪽이든 IMK 경로다 🔶). homi 의 [위치 기억](apps/mail.md#mail-의-markedrange-응답과-위치-기억-2026-11-01-1418-주인-확인)은
-  Mail 특례가 아니라 **위치를 준 mark 뒤의 `markedRange` 는 어느 app 에서도 믿지 않는다**는 규칙이다. 지금 그 값을 쓰는 곳은 Mail 의 함께 넣기뿐이라 제품 변경은 없다.
+  Mail 특례가 아니라 **위치를 준 mark 뒤의 `markedRange` 는 어느 app 에서도 믿지 않는다**는 규칙이다. 당시에는 Mail 의 함께 넣기만 검토했다.
+  2026-12-27 에는 [한자 변환도 같은 응답을 쓴다는 반례](apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델)를 확인해 위치가 충돌할 때 단어 교체를 막았다.
 - **marked text 의 selection 은 음절 전체로 닿는다** ✅. homi 는 `setMarkedText` 에 글자 뒤 caret `{len,0}` 을 보내지만(`Client.swift`, `ClientTests`),
   probe 의 `setMarkedText` 가 받은 selection 은 늘 `{0,len}` 이고 client 의 `selectedRange` 도 조합 중 음절 `{n,1}` 에 머문다 (9월 기록부터 같다).
   SDK 는 NSString 을 주면 "전체에 2 pixel 밑줄의 기본 marking" 이라 하고 selection 은 "가능하면" 반영한다고 한다 (`IMKInputSession.h:81`). hilite 가 전체를 선택 스타일로 덮어 caret 이 무시된다는 것이 해석이다 🔶.

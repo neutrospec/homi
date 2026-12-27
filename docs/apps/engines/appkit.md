@@ -25,6 +25,21 @@ macOS 의 text 엔진이다. `NSTextInputClient` 의 기준 구현이라 다른 
   값을 읽는 `stringValue` 와 `moveToEndOfLine:` 은 조합을 풀지 않는다. 입력기가 듣기 전의 알림이라 입력기 쪽에서 막을 수 없다 ([Calendar](../calendar.md)).
   `macOS 27.2.1 · 2026-11-23 · 실험` ✅ — 창·IMK 없이 `setMarkedText` 로 만든 조합의 모델이다 (`build/calendar-title-20261123/model.swift`).
 
+## 분해형 한글 선택과 한자 (2026-12-27)
+
+macOS 27.3.1 (26C91), `local.hangul.probe` 의 두 `NSTextView` 에 합성 key 를 직접 전달했다. 실제 IMK 와 설치본을 거쳤다.
+검사 창 이외에 key 를 보내거나 system input source 를 바꾸지 않았다. 로컬 `build/review-20261227/smoke/` 의 `main.swift`, `before5.log`, `after*.log` 가 근거다.
+
+- **기존 설치본** (`4AE30F64…`)에서 `X한자Z` 의 분해형 한글 5 UTF-16 단위를 선택하고 ⌥↩ 를 누르면 줄바꿈 한 글자가 선택을 대체했다. ✅
+- **교정본** (`54F9FBE0…`)에서 같은 선택을 mark 한 범위는 `{1,5}` 였다. Esc 뒤 처음의 UTF-16 단위가 전부 같고, 다시 선택해 ⌥↩ → 1 뒤에는 `X漢字Z` 였다. ✅
+- 교체 직후 첫 창은 첫 세 key 뒤에도 문서 길이가 0이었다. **BLOCKED** 로 남긴다. 첫 process 가 시작되는 때였고, 원인과 물리 key 의 영향은 미확인이다.
+  다음 창 4개에서 각 9항목이 통과했다. `한글` 조합과 Backspace, 칸을 옮겨 앞 칸에는 확정한 `한글` 과 새 칸에는 조합 중인 `한` 만 남는지,
+  ⌥↩ → ↓ → Enter 결과가 `漢` 인지도 확인했다. 새 process 의 첫 통과에서 두 입력칸의 controller ID 는 각각 /2, /3 이었다.
+  이 검사는 후보 창이 실제로 그려진 시점이나 다른 app 의 controller 교체 시점을 측정하지 않는다.
+- 추가 대조에서 remap 뒤의 오른쪽 Control press·release 를 자기 context 에 전달했다. 영문 전환 직후 첫 key 는 `g`, 다시 한글 전환 후에는
+  첫 자음부터 조합되어 `g한` 이 됐다. 직접 실행 두 번은 context 준비 단계에서 중단했고, `open` 으로 띄운 창에서 위 9항목과 전환 2항목이 모두 통과했다
+  (`roundtrip3.log`). 물리 Caps Lock 이나 wake 뒤 HID 복원을 실측한 결과는 아니다.
+
 ## homi 의 우회
 
 - 없다. 이 엔진이 기준이다.

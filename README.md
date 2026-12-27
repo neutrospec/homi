@@ -174,7 +174,8 @@ menu bar 의 **한/A 를 눌러 "homi 설정…"**, 또는 input menu 의 **"설
 ### 이상할 때
 
 input menu 의 **"최근 key 기록 저장"** 을 곧바로 누르면 `~/Library/Logs/homi/` 에 최근 key event·조합 결과·상태 전이가 저장된다.
-친 내용이 든 file 이다 — 보안 입력이 켜진 동안(비밀번호 입력, terminal 의 Secure Keyboard Entry 등)의 key 와 글자만 빠진다. 누르기 전에는 memory 에만 있다.
+친 내용이 든 file 이다. 저장을 누르기 전에는 memory 에만 있다. 보안 입력(terminal 의 Secure Keyboard Entry 등)을 감지한 동안의 key 와 글자는
+memory 에도 담지 않는다. 보안 입력이 끝난 뒤에도 같은 조합·최근 단어·한자 후보에서 나온 내용은 뺀다.
 system log 는 `/usr/bin/log stream --level debug --predicate 'subsystem == "com.unocult.inputmethod.homi"'` 로 본다.
 
 ## 구조
@@ -198,7 +199,7 @@ NSEvent ─▶ HomiInputController ─▶ InputCoordinator ─▶ Session ─▶
 입력기 하나가 한/영을 모두 처리한다 · 모드의 source of truth 는 입력기 내부 상태 하나다 · 판단은 key event 안에서 동기로 끝낸다 · key 처리 중 system input source 를 건드리지 않는다 ·
 조합 중인 글자는 marked text 로 보인다 · 조합 엔진은 순수하다 · IMK 층은 얇다.
 
-검증은 두 층이다. `HangulCore`·`InputSession` 은 순수 Swift 라 `swift test` 가 조합 규칙([`docs/spec.md`](docs/spec.md))과 "key 순서 → client 에게 할 일"을 고정한다 (2026-11-03 기준 382개).
+검증은 두 층이다. `HangulCore`·`InputSession` 은 순수 Swift 라 `swift test` 가 조합 규칙([`docs/spec.md`](docs/spec.md))과 "key 순서 → client 에게 할 일"을 고정한다. 두벌식은 가능한 조합 11,213개 각각에서 다음 자모 33종을 대조한다.
 IMK 층은 test client 창(`scripts/probe.sh`)과 실제 app 에서 확인한다 — 입력기가 client 에게 무엇을 하는지는 추측하지 않고 거기서 본다.
 
 ## 개발

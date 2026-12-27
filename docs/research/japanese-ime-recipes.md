@@ -1,10 +1,59 @@
-# 일본어 입력기의 공개 코드에서 가져올 recipe — 2026-10-09
+# 일본어 입력기의 공개 코드에서 가져올 recipe
 
 목적은 homi 의 [안정성 안건](../stability-review.md)을 검증할 처리 방식과 test 를 찾는 것이다.
-세 subagent 와 macSKK·azooKey·Mozc 를 나누어 읽고 AquaSKK 를 함께 대조했다. 공개 source·test·issue 를 검토했으며 외부 입력기를 실행하거나 설치하지 않았다.
-**아래 채택은 다음 test·검토 대상으로 채택했다는 뜻이다. 제품 코드를 교정하거나 homi 의 비활성·Chrome source 왕복을 해결한 것은 아니다.**
+12월 재검토를 먼저 두고, [10월 조사](#조사-기준)의 당시 판단은 아래에 보존했다.
+
+## 다시 본 사례 (2026-12-27)
+
+이번 질문은 **같은 글자가 다른 자리에 있거나, 입력 도중 client 가 바뀌어도 안전한가**다.
+일본어 입력기는 여러 음절을 묶어 변환하는 동안 후보와 원문을 관리한다. homi 는 평소 한 음절만 조합하고 한자 변환 때만 범위를 넓힌다.
+따라서 비교할 단위는 미확정 문자열의 길이, 그 문자열을 고칠 수 있는 조건, 취소 뒤의 문서다.
+source 링크는 당일 읽은 공개 commit 에 고정했다. 외부 코드·test 를 실행하거나 설치하지 않았다. homi 의 결과는 [구조 재검토](../stability-review.md#구조-재검토-2026-12-27)에 둔다.
+
+### macSKK — 같은 문자열과 같은 위치는 별개의 조건이다
+
+macSKK (`660b7cd`, 12-27) 의 [확정 취소](https://github.com/mtgto/macSKK/blob/660b7cd737c6ce3ee4657c207512d0495d8795b0/macSKK/StateMachine.swift#L552-L569)는 확정한 문자열과 시작 위치를 함께 보관한다.
+[다시 찾을 범위](https://github.com/mtgto/macSKK/blob/660b7cd737c6ce3ee4657c207512d0495d8795b0/macSKK/StateMachine.swift#L615-L672)는 일반 client 에서는 기억한 위치, 다음으로 caret 직전을 본다. Terminal 은 직전만, iTerm2·Hyper 는 교체를 허용하지 않는다.
+[무시되는 범위의 test](https://github.com/mtgto/macSKK/blob/660b7cd737c6ce3ee4657c207512d0495d8795b0/macSKKTests/StateMachineTests.swift#L3327-L3342)는 원문 뒤에 같은 글자가 한 번 더 표시되는 결과까지 명시한다. test 통과의 의미를 읽을 때 중요한 차이다.
+
+반면 한국어 BetterHangul (`9720aa7`, 12-01) 의 실험적 직접 입력은 [원래 범위·caret·내용](https://github.com/ghostface2232/BetterHangul/blob/9720aa77d9f5561972475b34958de8aa8d747696/Sources/PriTypeCore/DirectInsertionPlanner.swift#L57-L81)을 모두 검사한다.
+[같은 문자가 다른 자리에 있는 test](https://github.com/ghostface2232/BetterHangul/blob/9720aa77d9f5561972475b34958de8aa8d747696/Tests/PriTypeCoreTests/DirectInsertionTests.swift#L284-L297)가 특히 유용하다.
+두 구현의 차이는 목표에서 온다. 예전 확정을 되돌리는 명령은 사용자가 이미 뒤에 글자를 더 썼을 수 있다. homi 의 한자는 지금 이어 친 단어만 대상으로 한다.
+따라서 [Mail](../apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델)처럼 위치 근거가 충돌하면 다른 곳에서 같은 글자를 찾아 교체하는 방법은 피한다.
+또한 homi 의 mark 에서는 selection 이 음절 전체로 올 수 있어 직접 입력의 빈 selection 조건도 복사할 수 없다.
+
+### azooKey — 묻지 않아야 하는 시점과 지우지 않아야 하는 시점
+
+- [#395](https://github.com/azooKey/azooKey-Desktop/issues/395) 작성자는 macOS 27.0.1 에서 활성화 중 menu 의 `selectedRange` 한 번에 약 2.94초가 걸렸다고 보고했다.
+  [#396](https://github.com/azooKey/azooKey-Desktop/pull/396) 뒤 12-12 의 `dbadddf` 를 보면 [activate](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputController.swift#L149-L174)에서는 제목을 갱신하고 [menu 검증](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/azooKeyMac/InputController/azooKeyMacInputControllerHelper.swift#L75-L90)에서 필요할 때만 selection 을 묻는다. 10월 조사 때 남아 있던 간접 질의가 바뀌었다.
+- [Notes 사례와 commit 판단](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Sources/Core/InputUtils/CommitCompositionPolicy.swift#L3-L39)은 mark 는 있는데 selection 을 모르고 문서 길이는 0인 경우에 확정을 보류한다.
+  [test](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Tests/CoreTests/InputUtilsTests/CommitCompositionPolicyTests.swift#L36-L59)는 판단이 끝난 뒤의 추가 질의를 실패로 센다.
+  homi 에 유용한 것은 이 검사 방식이다. 같은 응답이 homi 에서도 같은 의미라는 근거가 없어 종료 때 세 질의를 추가하는 안은 보류한다.
+- [빈 mark 규칙](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Sources/Core/InputUtils/ClientMarkedTextTracker.swift#L1-L31)과 [그 test](https://github.com/azooKey/azooKey-Desktop/blob/dbadddf651565ed8389f9eec5e550352e7fa06a2/Core/Tests/CoreTests/InputUtilsTests/ClientMarkedTextTrackerTests.swift#L11-L42)는 확정 뒤 빈 mark 를 생략하고, 마지막 글자를 Backspace 로 지울 때는 보낸다.
+  homi 의 `Session.commit` 과 `handleKey` 가 이미 이 둘을 구별한다. 별도 flag 를 늘리기보다 두 경우와 음절 경계의 `insert → mark` 를 각각 유지한다.
+
+### Mozc와 AquaSKK — 기록의 수명과 test 의 판정 기준
+
+Mozc (`83e3c2b`, 12-25) 의 [Context](https://github.com/google/mozc/blob/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/protocol/commands.proto#L529-L549)는 focus 변경 때의 revision 과 학습 제한을 분리한다.
+[요청별 결정](https://github.com/google/mozc/blob/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/request/conversion_request.h#L191-L208)에서 더 엄격한 제한을 택하고 [학습을 끝낼 때](https://github.com/google/mozc/blob/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/prediction/user_history_predictor.cc#L2108-L2123) 그 결정을 읽는다.
+이는 예측 학습에 관한 설계다. macOS 의 [Secure Event Input](https://developer.apple.com/library/archive/technotes/tn2150/_index.html)은 key event 의 관찰을 제한하며 입력기 내부 기록의 수명을 정해 주지 않는다.
+homi 에서는 한 글자를 만든 입력 중 하나라도 보호 대상이면 그 글자가 나중에 확정돼도 가리는 원칙으로 응용할 수 있다.
+
+[Mozc 의 재변환 시나리오](https://github.com/google/mozc/blob/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/test/session/scenario/reconvert.txt#L9-L50)는 같은 선택에 시작 mode 와 keymap 을 바꿔 가며 조합과 후보를 대조한다.
+[AquaSKK 의 판정](https://github.com/codefirst/aquaskk/blob/e90a04b15b15a82a0651a63aeb72dcd22d0d8c94/src/engine/tests/TestResult.h#L10-L46) (`e90a04b`, 09-28)에는 확정문·mark·mode·위치·반환값이 모두 들어간다.
+homi 에서는 기존 Swift Testing 의 인자만으로 같은 검사를 할 수 있다. 한자 key 두 방식 × 후보 취소·이동·다른 key × 뒤 글자 유무를 조합하고, 각 단계에 원문 보존 여부를 넣는다.
+
+### 한국어 대조군 — 창을 바꾼 뒤의 첫 자음
+
+BetterHangul 의 [5개 app 56회 전환 기록](https://github.com/ghostface2232/BetterHangul/blob/9720aa77d9f5561972475b34958de8aa8d747696/ARCHITECTURE.md#L132-L143)에는 첫 key 를 받은 controller 가 곧 다른 controller 로 교체된 사례가 있다. 11월 30일 실험에서 보고한 간격은 7–26ms 다. Telegram 은 대상에 없다.
+[두 입력칸의 자모 대조](https://github.com/ghostface2232/BetterHangul/blob/9720aa77d9f5561972475b34958de8aa8d747696/Tests/PriTypeCoreTests/InputSequenceTests.swift#L709-L727)는 누락·중복을 드러내지만 `한` 과 `ㅎㅏㄴ` 은 구별하지 못한다.
+[순서별 완성 음절 검사](https://github.com/ghostface2232/BetterHangul/blob/9720aa77d9f5561972475b34958de8aa8d747696/Tests/PriTypeCoreTests/LifecycleOrderTests.swift#L9-L37)를 병행하는 이유다.
+이 순서를 homi 의 controller 두 개와 별개 입력칸 모델에서 검증할 가치가 있다. 시간만 보고 조합을 다른 controller 로 옮기면 같은 app 의 다른 칸에 들어갈 위험이 있어, 그 우회는 제안하지 않는다.
 
 ## 조사 기준
+
+세 subagent 와 macSKK·azooKey·Mozc 를 나누어 읽고 AquaSKK 를 함께 대조했다. 공개 source·test·issue 를 검토했으며 외부 입력기를 실행하거나 설치하지 않았다.
+**아래 채택은 다음 test·검토 대상으로 채택했다는 뜻이다. 제품 코드를 교정하거나 homi 의 비활성·Chrome source 왕복을 해결한 것은 아니다.**
 
 2026-10-09 GitHub API 로 확인한 branch HEAD 를 고정했다. 날짜는 commit 의 UTC 날짜이며, 배포본·macOS 27 실앱 검증 날짜가 아니다.
 homi 의 runtime 비교 기준은 `edbf60d` 다. 선행 구현의 동작은 source 에서 확인한 것과 작성자가 보고한 실험을 구분한다.

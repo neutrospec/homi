@@ -6,6 +6,20 @@
 - 간헐 결함의 증거는 homi 의 기록이다 — 이상하면 주인이 곧바로 input menu 의 "최근 key 기록 저장" 을 누르고(`~/Library/Logs/homi/`), 그 file 로 가린다.
 - 원인에 🔶 가 붙은 것은 대응이 통했지만 원인은 추정이라는 뜻이다.
 
+## 조합과 그 결과를 언제까지 쓰는가 (2026-12-27)
+
+아래는 제품 코드에 응답·순서를 주입해 변경 전 실패와 교정 후 결과를 대조한 것이다. 실제 app 에서 관찰한 범위는 따로 표시한다.
+
+| 증상과 원인 | 증거와 교정 |
+|---|---|
+| Mail 의 잘못된 위치에 같은 글자가 있으면 한자 변환이 뒤 글자를 덮는다. 후보를 취소할 때 위치만 잊어도 다음 음절이 겹친다. | [Mail 모델](apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델)에서 같은 조합의 위치를 보존하고 위치가 충돌하면 단어 교체를 생략했다. |
+| 보안 입력이 끝난 다음 줄에 앞서 가린 글자가 나타났다. 기록 순간의 상태만 봤기 때문이다. | [ClientTests](../Tests/HomiTests/ClientTests.swift)에서 보안 상태가 바뀌는 시각만 주입했다. controller 별로 중첩 입력·수식키·도깨비불·최근 단어·후보와 마지막 확정까지 보호한다. 다른 controller 와 다음 독립 입력의 기록은 정상이다. |
+| app ID 를 늦게 얻으면 다른 controller 가 바꾼 fallback mode 를 다시 읽어 `하` 가 `ㅎk` 가 됐다. | [ActivationTests](../Tests/InputSessionTests/ActivationTests.swift)에서 당시 선택한 mode 만 실제 app 으로 한 번 옮긴다. 그 사이 실제 app 에 더 늦은 전환이 있으면 우선한다. |
+| 한자 질의 중 칸이 바뀌어도 옛 선택으로 후보를 열었다. 같은 proxy 가 다른 칸을 가리킬 수 있다. | [PreparedInputTests](../Tests/InputSessionTests/PreparedInputTests.swift)에서 종료 대기·mode 왕복 때 변환을 취소한다. 즉시 재활성화하면 선택 원문만 한 번 다시 대조한다. 불완전한 응답에는 ⌥↩ 도 넘기지 않는다. |
+| 후보를 열 때 insert·mark·caret 질의 중 ↓ 가 오면 옛 표시가 새 선택을 덮었다. | [CandidatePresentationTests](../Tests/HomiTests/CandidatePresentationTests.swift)에서 첫 client 호출 전에 세대를 고정했다. 화면의 글자와 Enter 확정 결과를 비교한다. |
+| wake·전달 app 전환·쓰기 실패에서 외부 Caps Lock 변경을 잊었다. 보안 입력으로 관찰이 끊겨도 옛 tap 을 읽거나 중복 press 로 hold 를 다시 시작했다. | [가짜 HID](../Tests/HomiTests/CapsLockMappingTests.swift)에서 마지막 외부 값과 전달 소유 기록을 분리했다. [관찰 세대](../Tests/HomiTests/ModifierActivityStoreTests.swift)는 보안 입력 감지 시 닫고 [중복 press](../Tests/InputSessionTests/ModifierEventBindingTests.swift)는 첫 활동과 시각을 보존한다. |
+| 분해형 한글을 선택하고 ⌥↩ 를 누르면 선택이 줄바꿈으로 바뀌었다. 한글 판별과 사전이 완성형만 받았다. | [AppKit 실측](apps/engines/appkit.md#분해형-한글-선택과-한자-2026-12-27). 원문은 그대로 보관하고 판별·조회에만 NFC 를 쓴다. |
+
 ## 보안 입력이 켜지면 homi 가 ABC 로 밀려난다 (2026-11-17 확인)
 
 - **증상**: 암호를 넣는 순간이 끼면 homi 가 ABC 로 바뀌어 있고 input menu 에서도 빠져 보였다 (10-09 부터, 주인이 가장 힘들어 한 증상).
