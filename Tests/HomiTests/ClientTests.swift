@@ -372,6 +372,44 @@ private final class HanjaClientBridge {
     }
 }
 
+// WebKit 314517·314586과 Chromium의 두벌식 사례. app 이 넘겨받은 key 의 반영은 실제 AppKit 에서 따로 확인한다.
+@Test("일상 조합은 문서 위치를 묻지 않고 음절만 한 번 확정해 Space·Return 을 넘긴다")
+func ordinaryCompositionAndDelimiters() {
+    let host = HanjaClientBridge()
+    let proxy = host.proxy
+    // client 가 교체를 지원해도 위치나 앞 글자에 기대지 않는다.
+    proxy.attributeAnswer = textEngineAttributes
+    proxy.selectionAnswer = NSRange(location: 0, length: 0)
+    proxy.substringAnswer = "X"
+    func compose(_ code: UInt16, _ expected: String) {
+        let result = host.key(code)
+        #expect(result.handled && !result.resend)
+        #expect(proxy.marked == expected)
+        #expect(proxy.markedReplacement?.location == NSNotFound)
+    }
+    func finish(_ code: UInt16, _ expected: String) {
+        let result = host.key(code)
+        #expect(!result.handled && !result.resend)
+        #expect(proxy.marked.isEmpty && host.driver.composing.isEmpty)
+        #expect(proxy.insertedRange?.location == NSNotFound)
+        #expect(proxy.text == expected)
+    }
+    compose(12, "ㅂ")
+    compose(31, "배")
+    finish(KeyCode.returnKey, "배")
+    compose(17, "ㅅ")
+    compose(32, "셔")
+    compose(14, "셛")
+    compose(KeyCode.delete, "셔")
+    compose(14, "셛")
+    finish(KeyCode.space, "배셛")
+    compose(5, "ㅎ")
+    compose(40, "하")
+    compose(1, "한")
+    finish(KeyCode.space, "배셛한")
+    #expect(proxy.queryCount == 0)
+}
+
 @Test("한자 선택은 NFC 기준 40단위, 원문 질의는 최대 120단위까지만 허용한다")
 func selectedTextLimit() throws {
     let proxy = TextProxy()

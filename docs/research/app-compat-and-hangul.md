@@ -52,12 +52,12 @@ gt=ghostty, PT=`ghostface2232/PriType-Swift`(`Meapri/PriType-Swift` 의 fork, 20
 ## 3. Apple 입력기 결함의 원인
 
 - **(a) 풀어쓰기 — app 때문** (어떤 입력기든 겪는다): 미리 알림이 음절마다 조합을 끝냄(gureum#682), 네이버 검색창이 JS 로 focus 를 뺏음 → 'ㅇㅏㄴ녕'(gureum#733), VS Code 찾기 창·VSCodeVim·Evernote·Discord·Karabiner 규칙. ✅
-- **(a) 풀어쓰기 — Apple 입력기 때문**:
-  - focus·input source 가 바뀐 직후의 첫 key 가 조합되지 않는다. Qt 개발자: Apple 입력기가 "내부적으로" 조합하지 않기로 결정(QTBUG-136128, FB17460926). Ghostty 1.3.x 에서는 매번 재현(gt#12541). gureum 은 영향 없음. ✅
-  - macOS 27 의 Apple 한국어 입력기(KIM_Extension)는 비공개 IMK class `IMKTextDocumentTextInputAdaptor` 위의 `KIMController` 다. 그 class 는 **app 의 text 를 cache 하고**
-    `showsComposingTextAsMarkedText`, `unreliableApps`, `recomposeCharacters:`, `modelessUnsupportedApps` 같은 member 를 가진다. ✅ (strings·runtime dump)
-    text 질의에 비동기로 답하는 app 과 cache 가 어긋난다는 것은 추론. 🔶 → probe run 1·2 에서 본 "marked text 없이 바꿔치기" 와 맞아떨어진다.
-    2026-11-02 binary 분석의 후보 경로(`inlineInconsistent` → 조합기 reset)는 [Apple 입력기 내부 조사](apple-korean-ime-internals.md)에 있다 — 재현 전이라 🔶 그대로다.
+- **(a) 풀어쓰기 — Apple 입력기와 client 사이** (2026-12-27 정정)
+  - [QTBUG-136128](https://qt-project.atlassian.net/browse/QTBUG-136128)은 macOS 15.4, Qt 6.8.3·6.9.0에서 첫 key 의 preedit 이 없다는 보고다. Gureum 대조와 FB17460926 신고가 있다.
+    [답변자도 원인을 유보했다](https://qt-project.atlassian.net/browse/QTBUG-136128?focusedCommentId=2228981).
+    [Qt 6.9.0](https://github.com/qt/qtbase/blob/v6.9.0/src/plugins/platforms/cocoa/qnsview_complextext.mm#L41-L89)은 조합 표시가 비고 insert 가 key 의 문자와 같으면 일반 key 로 전달할 수 있다.
+    첫 key 관측만으로 KIM 이 조합을 포기했다고 판단할 수 없다. Ghostty 의 보고(gt#12541)도 별도다.
+  - [Apple 입력기 내부 조사](apple-korean-ime-internals.md)에 현재 macOS 의 두 adaptor, cache 무효화 실험과 WebKit 의 client 교정 사례를 정리했다.
   - 별개 결함: 조합이 선택 영역을 대체한 뒤 Backspace 가 U+0008 을 넣는다 (vscode#148356). ✅
 - **(b) 첫 key 가 이전 언어로 — 확인. 원인은 느림이 아니라 활성화 실패**:
   - 다른 process 의 `TISSelectInputSource` 로 keyboard layout → 입력기 전환이 82% 실패(Apple 병음도 36%), 2초 기다려도 소용없음. native 단축키는 50번 중 0번 실패 (sq#1162, az#340 macOS 27). ✅

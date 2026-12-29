@@ -22,7 +22,8 @@
   Calendar 의 실제 `CUIKSuggestionsField`·추천 창을 시험 process 에 올려 click 을 넣으면 이 순서가 그대로 나온다 (조합이 없을 때는 추천이 들어가고 창이 닫힌다).
   `EKUITitleGadget` 의 몫은 읽은 대로 흉내 낸 것이다. 재현 네 번의 system log 도 같은 순서다 — click 때 임시 저장, 새 추천 질의, 임시 저장, 약 20 ms 뒤 추천 줄 18개.
 - **입력기의 응답과 무관하다.** 2번은 입력기에 알리기(`discardMarkedText`) 전에 일어난다 — 입력기가 아무것도 넣지 않아도 결과가 같다.
-  marked text 를 쓰지 않는 Apple 두벌식에는 이 경로가 없다 ([기준 엔진](engines/appkit.md)) — Apple 두벌식으로는 click 한 번에 들어간다. `2026-11-23 · 주인` ✅
+  Apple 두벌식으로는 click 한 번에 들어갔다. `2026-11-23 · 주인` ✅
+  이때 [기준 엔진에서 본 교체 경로](engines/appkit.md)를 썼다면 추천을 고를 때 marked text 가 없으므로 2번이 생기지 않는다. 🔶
   marked text 를 쓰는 다른 입력기에서도 homi 와 같을 것이다 🔶.
 - 제목 칸의 field editor 는 `CUIKTextFieldEditor` 이고, 교체 범위와 `NSTextAlternatives` 를 알린다 — 확정한 글자를 그 자리에서 고쳐 쓰는 것을 받는다. `2026-11-23 · 실험` ✅
 - homi 의 기록으로는 네 번 모두 click 때 `commitComposition` 한 번과 homi 의 `insert` 한 번이 있었다. `mouseDown`·`deactivate` 는 없었다 — click 이 추천 창에 떨어지기 때문이다.

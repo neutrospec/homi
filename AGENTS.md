@@ -3,11 +3,11 @@
 **homi** (`com.unocult.inputmethod.homi`) — macOS 한글 입력기. 주인 한 사람이 매일 쓰는 도구이고,
 목표는 **두벌식 한글 입력이 완벽하게 동작하는 것** 하나다. 기능을 늘리는 프로젝트가 아니다 — 잡다한 기능·옵션·변죽은 만들지 않는다.
 
-> **현재 (2026-12-27)**: M0–M4·M6·M7 을 주인이 확인했다. 지금은 M5 — 일상 사용과 app 호환성.
-> - **설치본** 2026-12-27 17:27 KST, `/Library/Input Methods/homi.app` (root 소유), executable UUID `54F9FBE0-A637-3440-B1F2-5602C5210F8D`,
->   서명 `homi code signing`. `d0bdd8c` 이후 [구조 재검토의 다섯 항목](docs/stability-review.md#구조-재검토-2026-12-27)을 적용했다.
->   Debug·Release 각각 425개 test 에서 기존 known issue 1건 외 실패·warning 없음. [AppKit 검사](docs/apps/engines/appkit.md#분해형-한글-선택과-한자-2026-12-27)는
->   교체 직후 첫 시도에서 조합 준비가 안 됐고 이후 기본 검사 4회와 한/영 왕복 검사가 통과했다. [Mail](docs/apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델) 실제 창과 일상 입력은 추가 관찰이 필요하다.
+> **현재 (2026-12-29)**: M0–M4·M6·M7 을 주인이 확인했다. 지금은 M5 — 일상 사용과 app 호환성.
+> - **설치본** 2026-12-28 06:35 KST, `/Library/Input Methods/homi.app` (root 소유), executable UUID `294CF7B7-0F29-303E-BDC3-D7A3C16C3D18`,
+>   서명 `homi code signing`. [구조 재검토의 다섯 항목](docs/stability-review.md#구조-재검토-2026-12-27)에 이어 [긴 분해형 한글 선택의 원문 보호](docs/lessons.md#분해형-한글의-길이와-한자-변환-2026-12-27)를 적용했다.
+>   Debug·Release 각각 428개 test 에서 기존 known issue 1건 외 실패·warning 없음. 12-29 [설치본의 IMK 검사](docs/apps/engines/appkit.md#긴-한글-선택과-한자-2026-12-27)에서 완성형·분해형·혼합형 모두 Esc 원문 복원과 한자 확정이 통과했다.
+>   [Mail](docs/apps/mail.md#한자와-위치-기억의-교차-2026-12-27-모델) 실제 창과 일상 입력은 추가 관찰이 필요하다.
 > - **보안 입력 중에 ABC 로 밀려나던 증상**: 원인은 [설치 위치](docs/macos-input.md#보안-입력-문서의-secure-source-와-입력기의-설치-위치-2026-11-13-확인)였고 2026-11-15 에 `/Library/Input Methods` 로 옮겼다 (함정 14).
 >   재시동 뒤인 11-17 에 주인이 확인했다 — 보안 입력이 켜진 동안 새로 활성화한 문서(sandbox app 인 TextEdit 포함)에서 homi 가 유지되고 한글과 Caps Lock 전환이 된다
 >   ([기록](docs/macos-input.md#주인-확인-보안-입력-중에도-sandbox-app-에서-homi-가-유지된다-2026-11-17)). 남은 관찰은 [다음 작업](#다음-작업) 3번에 있다.
@@ -38,13 +38,13 @@ macOS 기본 한국어 입력기(`com.apple.inputmethod.Korean.2SetKorean`)에�
 
 | 증상 — 늘이 아니라 **가끔** 나타난다 | 알게 된 원인 | 이 입력기의 답 |
 |---|---|---|
-| 조합이 깨져 자모가 풀려 입력된다 (`한글` → `ㅎㅏㄴㄱㅡㄹ`) | Apple 입력기는 marked text 없이 확정한 뒤 바꿔치기하고 app 의 text 를 cache 한다 ✅. 문서 위치 답이 비동기인 app 과 어긋나면 조합이 끊긴다 🔶 | 결정 5 |
-| 한글 모드인데 첫 자음이 영문으로 찍힌다 | Caps Lock 전환은 key 를 뗀 뒤 43–106ms 에 확정되어 key event 와 다른 통로로 온다 ✅ (probe). 다른 process 의 `TISSelectInputSource` 전환은 실패가 잦다 ✅ | 결정 1·4 |
+| 조합이 깨져 자모가 풀려 입력된다 (`한글` → `ㅎㅏㄴㄱㅡㄹ`) | Apple 두벌식의 교체 경로에서 client 응답이 어긋나면 IMK 가 cache 를 비우고 쓰기 방식을 바꿀 수 있다 ✅ ([격리 실험](docs/research/apple-korean-ime-internals.md#실제-imk-와-합성-client)). 여러 app 에서 이어진 현상의 원인은 미확인 | 결정 5 |
+| 한글 모드인데 첫 자음이 영문으로 찍힌다 | Caps Lock 누름부터 probe 가 TIS 알림을 받기까지 [43–106ms](docs/macos-input.md#caps-lock-전환은-key-와-다른-통로로-늦게-온다)였다 ✅. 전환 확정 시점은 미확인이다. 다른 process 의 `TISSelectInputSource` 전환은 실패가 잦다 ✅ | 결정 1·4 |
 | 앱별 한/영 기억을 믿을 수 없다 | system 의 기억은 app 이 아니라 문서 단위이고, 복원 자체가 input source 전환이라 위 문제에 노출된다 🔶 | 입력기가 client bundle ID 별로 직접 기억한다 |
 
 가끔 나타난다는 것은 timing 이나 누적 상태에 달린 결함이라는 신호다. 그래서 **"재현이 안 된다"는 해결의 증거가 아니다.**
 자모 풀림은 특정 app 의 일이 아니었다 — 한번 풀리기 시작하면 어느 app 에서나 풀렸다 (2026-11-23 주인의 기억, Apple 입력기).
-어긋난 것이 app 하나가 아니라 입력기 쪽에 쌓인 상태였다는 뜻이다 🔶 — 문서 위치에 기대는 조합은 "위치를 잘 답하는 app" 에서도 들이지 않는다 (결정 5).
+입력기 쪽의 누적 상태는 가설이다. homi 는 평소에 위치를 잘 답하는 app 에서도 일반 조합에 문서 위치를 요구하지 않는다 (결정 5).
 결함이 생길 수 없는 구조로 만들고(핵심 설계 결정), 그 구조를 test 로 고정하고, 일상 사용 기간의 관측으로 확인한다.
 
 이 결함을 메우던 Hammerspoon 입력 전환기도 대체한다. 그 설정의 역사는 eventtap timeout·stale cache·비동기 전환 race 와의 싸움이다

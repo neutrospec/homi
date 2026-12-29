@@ -671,18 +671,19 @@ keyDown kc=3  (f)  → insertText "글" [AE00] repl={1,1}
 keyDown return     → insertText "글" repl={1,1} → doCommand insertNewline: → insertText "\n"
 ```
 
-- 교과서 방식(`setMarkedText` 로 밑줄 친 조합 중 글자를 보이다가 확정 때 `insertText`)이 아니다.
-  **확정해서 넣고, `replacementRange` 로 앞 글자를 바꿔치기** 한다. `setMarkedText` 호출이 한 번도 없다. ✅
+- **이 실행에서 client 가 받은 것은 insert 와 교체다.** `setMarkedText` 호출이 한 번도 없다. ✅
+  2026-12-27 macOS 27.3.1 (26C91)에서 [실제 IMK 와 합성 client](research/apple-korean-ime-internals.md#실제-imk-와-합성-client)를 연결했다.
+  안쪽에 mark 를 두 번 줘도 바깥에는 insert → 교체가 나왔다. 첫 insert 직후 커서 위치를 한 번 늦게 답하면 cache 무효화 callback 이 오고 다음 쓰기는 mark 였다. ✅
+  실제 KIM 이 이때 다음 자모를 어떻게 처리했는지는 미확인이다.
 - 이 방식은 입력기가 문서 위치를 정확히 알고, client 가 `replacementRange` 를 정확히 지켜야 성립한다. 문서 model 이 복잡하거나 비동기인
   client(웹·Electron·terminal)에서 위치가 어긋나면 자모가 따로 확정된다 — **풀어쓰기와 같은 모양** 🔶.
   Telegram(NSTextView)에서 Apple 두벌식이 초성을 잃은 것(`아` → `ㅏ`, 주인)도 이 방식이 어긋난 모양으로 본다 — homi 로는 재현되지 않았다 🔶. 결정 5 의 근거다.
 - **풀림은 app 을 가리지 않았다** (2026-11-23 주인의 기억): 여러 app 에서 보였고, 한번 풀리기 시작하면 어느 app 으로 가도 풀렸다. homi 로 바꾼 뒤로는 기억에 없다.
-  app 하나의 늦은 답으로는 설명되지 않는다 — 어긋난 상태가 app 이 아니라 입력기 process 나 IMK 의 문서 질의 경로에 쌓였다고 본다 🔶 (기전 미확인).
+  IMK 의 문서 신뢰 판정은 일부 bundle ID 에서만 다음 adaptor 에 이어졌다. 한 app 의 판정이 다른 ID 에도 전파된다는 증거는 없고, 여러 app 에서 지속된 원인은 미확인이다.
   그러니 "위치를 정확히 답하는 app(AppKit text 엔진)에서는 이 방식이 안전하다"고 보지 않는다 — [Calendar 의 추천 click](apps/calendar.md)을 이 방식으로 풀지 않는 까닭이다.
 - 이때 probe 에 기록된 질의는 `selectedRange`(key 마다 여러 번)·`hasMarkedText`·`validAttributesForMarkedText` 뿐이었고 문서 내용 질의는 없었다 (run 2).
   그러나 probe 는 입력기의 문서 질의를 보지 못한다 — [아래 대조](#probe-에-닿지-않는-입력기의-질의-2026-11-03). Apple 이 문서를 묻지 않는다는 증거로 쓰지 않는다.
-  이 입력기는 app 의 text 를 cache 하는 비공개 IMK class 위에 있고 `unreliableApps` 같은 목록을 둔다 (조사 → `docs/research/app-compat-and-hangul.md` §3).
-  binary 분석의 내부 경로와 자모 풀림 후보는 [Apple 입력기 내부 조사](research/apple-korean-ime-internals.md)에 있다.
+  [Apple 입력기 내부 조사](research/apple-korean-ime-internals.md#어느-때-조합을-잊는가)에 cache 무효화와 조합기 reset 의 연결 근거가 있다.
 - 낱자모는 호환 자모(U+3131–318E), 음절은 완성형(U+AC00–D7A3)이다. Backspace 도 자모 단위의 바꿔치기이고 마지막 자모는 app 이 지운다(`deleteBackward:`).
   도깨비불은 `insertText` 두 번(`일`+ㅓ → `이` 바꿔치기 + `러`). Return 은 조합 중인 글자를 같은 자리에 다시 넣어 확정하고 먹지 않는다 → app 이 `insertNewline:`. ✅ (run 2)
 - **입력기 내부의 조합과 client의 marked text는 별개다.** 2026-11-01 기본 `NSTokenField`에서 실제 Apple 두벌식은 첫 `가`부터 hasMark=false로
@@ -706,7 +707,7 @@ macOS 27.2, 같은 probe 창에서 주인이 차례로 쳤다 (`build/substring-
   key 시작마다 보이는 `selectedRange` → 선택 범위의 `attributedSubstring` 과 잦은 `selectedRange`·`hasMarkedText`·`validAttributesForMarkedText` 는
   homi 가 묻지 않는 key 에서도 나온다 — framework·app 쪽 입력 처리의 질의다.
 - probe 로 믿을 수 있는 것은 client 가 받은 쓰기(`insertText`·`setMarkedText`)와 그 순서다. 입력기가 무엇을 물었는지는 입력기 쪽 호출 기록으로 본다.
-  binary 분석의 "Apple 은 한글 key 마다 커서 앞 한 글자를 묻는다"([조사](research/apple-korean-ime-internals.md))는 이 관측과 모순되지 않는다.
+  [내부 조사](research/apple-korean-ime-internals.md#어느-때-조합을-잊는가)에서 본 커서 앞 글자 질의에는 buffer 와 위치 조건이 있다.
 
 ### 위치를 준 mark 뒤의 markedRange 응답 (2026-11-03)
 
@@ -741,12 +742,13 @@ probe run 1, 한→영:
 41.212  flags   kc=57 capslock mods=⇪     누름 — app 은 "caps lock 켜짐" 을 받는다
 41.245  flags   kc=255 mods=-             실제 key 가 아닌 kc=255 — system 이 caps lock 을 도로 끄는 합성 event
 41.277  flags   kc=57 capslock mods=-     뗌
-41.279  sys source → com.apple.keylayout.ABC   전환 확정: 누른 지 67ms 뒤
+41.279  sys source → com.apple.keylayout.ABC   TIS 알림 수신 — 누름 뒤 67ms, 뗌 뒤 2ms
 41.614  keyDown kc=5 chars="g"  ctx=ABC   335ms 뒤에 쳐서 새 source 로 처리됨
 ```
 
-- 짧게 누르면 전환, 길게 누르면 대문자 고정이라 system 은 떼는 순간을 봐야 전환을 확정한다 — 누름 → 확정 43–106ms, 매번 다르다. ✅ timing / 해석 🔶
-- 전환은 key event 와 **다른 통로**(TIS 알림 → app 의 context)로 온다. 두 통로 사이에 순서 보장이 없으면 전환 직후 친 key 가 이전 source 로 처리된다 —
+- 누름부터 [probe](../tools/probe/main.swift)가 TIS 변경 알림을 받고 source 를 읽기까지 43–106ms 였다. ✅
+  [분산 알림](https://developer.apple.com/documentation/foundation/distributednotificationcenter?language=objc) 수신 시각으로 system 내부 확정 시점이나 context 반영 순서를 정할 수 없다.
+- 전환 알림은 key event 와 **다른 통로**로 온다. 전환 직후 친 key 가 이전 source 로 처리될 가능성은
   "한글 모드인데 첫 자음이 영문" 의 유력한 기전이다 🔶. probe 에서는 재현하지 못했다 — 전환 뒤 200ms 넘게 지나서 쳤다.
 - 조합 중에 전환하면 입력기가 비활성화되며 스스로 조합을 확정하는데, 그 `insertText` 는 어느 `handleEvent` 에도 속하지 않는다 —
   다음 key 와의 순서가 보장되지 않는다 🔶 (run 2: `flags kc=57` → `insertText "글" repl={11,1}` → `sys source → ABC`).

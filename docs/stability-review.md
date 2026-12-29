@@ -63,6 +63,22 @@
 - 첫 renderer 판별의 최악 지연과 resend 의 원래 queue 순서는 여전히 미확인이다. 늦은 확정이나 resend 대상을 늘리지 않았다.
   로컬 `build/review-20261227/replay.zsh` 의 변경 전 반례 재현과 지금의 `swift test` 는 대상이 다르다.
 
+## Apple 두벌식과의 대조 (2026-12-27)
+
+- **일반 조합은 유지한다.** [실제 IMK 의 응답별 대조](research/apple-korean-ime-internals.md#실제-imk-와-합성-client)에서 첫 insert 직후 커서 응답 한 번으로도
+  cache 무효화가 일어났다. homi 에는 자모마다 문서 위치를 확인하는 코드나 app 의 첫 응답으로 이후 방식을 결정하는 목록을 넣지 않는다.
+  [Calendar](apps/calendar.md)의 추천이 한 음절 늦는 문제는 남는다. 이 조사로 해당 app 의 확정 글자를 매번 교체할 근거는 생기지 않았다.
+- **호출과 결과를 모두 검사한다.** [client test](../Tests/HomiTests/ClientTests.swift)의 `ordinaryCompositionAndDelimiters` 는 문서 질의 0회,
+  위치 없는 mark·확정과 Space·Return 통과를 검사한다. [AppKit 대조](apps/engines/appkit.md#apple-두벌식-사례를-homi-로-대조-2026-12-27)는 두 입력칸의 최종 문자열을 확인했다.
+- **[긴 분해형 선택의 원문 보호](lessons.md#분해형-한글의-길이와-한자-변환-2026-12-27)를 채택했다.** 사전에서 NFD 기준 40단위를 넘는 표제어는 한 개다.
+  수정 전에는 긴 단어·길이 상한·불완전한 응답 세 test 가 실패했다. 수정 후 Debug·Release 각각 428개에서 기존 known issue 한 건 외에 실패·warning 없음.
+  2026-12-28 06:35 KST 설치, CDHash `5057bd4570eec03e89273a534c7437e4fc38d2d4`. 서명 strict 검증과 사전 파일 대조를 통과했다.
+  `tis secure sources` 에서 homi 와 한국어 mode 는 모두 secure 다. [교체 전후 AppKit 검사](apps/engines/appkit.md#긴-한글-선택과-한자-2026-12-27)에 검증 범위를 남긴다.
+- **명시적 교체 직전의 종료는 후속 검증 대상이다.** Mail 음절 경계·최근 단어 한자·짧은 단어로 다시 열기에서 전체 원문 insert 도중 같은 proxy 를 다른 칸으로 바꾸고
+  종료를 주입하면 뒤따르는 `markCommitted` 가 새 칸을 덮었다. 임시 모델에서 종료 대기가 남을 때만 명시적 재교체와 중복 확정을 함께 막는 방법이 통했다.
+  같은 칸의 deactivate → activate 까지 막으면 `가난` 이 `가나ㄴ` 으로 풀렸다. 실제 app 에서 이 순서를 확인하지 못했다.
+  일반 insert → mark 는 다음 음절이 아직 문서에 없으므로 동일하게 중단하면 글자가 사라진다.
+
 ## 후속 네 작업 (2026-11-01)
 
 주인이 아래 네 항목을 모두 처리할 작업으로 채택했다. **1 → 2 → 3 → 4 순서로 하나씩** 진행하며,
