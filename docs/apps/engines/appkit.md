@@ -18,7 +18,7 @@ macOS 의 text 엔진이다. `NSTextInputClient` 의 기준 구현이라 다른 
   `TextEdit 1.21, Telegram 12.9 · 2026-09-25 · 주인` ✅
 - **입력기가 보낸 marked text 안의 선택 `{글자 수, 0}` 이 app 에는 `{0, 글자 수}` 로 왔다** — IMK 가 중간에서 바꾼 것으로 보인다. 화면에 드러난 문제는 없다.
   `macOS 27.0 · 2026-09-25 · probe run 3` 🔶
-- **Apple 두벌식은 이 엔진에서 marked text 없이 확정한 뒤 `insertText(replacementRange:)` 로 바꿔치기한다** — homi 가 피하는 방식이다 (결정 5).
+- **Apple 두벌식으로 probe 의 NSTextView 에 입력할 때** marked text 없이 확정한 뒤 `insertText(replacementRange:)` 로 바꿔치기했다 (결정 5).
   `macOS 27.0 · 2026-09-25 · probe run 1` ✅
 - **조합 중인 글자가 있는 채로 app 의 code 가 `NSTextField` 의 값을 바꾸면(`setStringValue:`·`setAttributedStringValue:`) AppKit 이 먼저 조합을 푼다.**
   field editor 의 `unmarkText` 가 조합 중이던 글자를 보통 글자로 다시 넣으며 `controlTextDidChange` 를 내고, 그 뒤에야 `discardMarkedText` 로 입력기에 알린다.
@@ -39,6 +39,37 @@ macOS 27.3.1 (26C91), `local.hangul.probe` 의 두 `NSTextView` 에 합성 key �
 - 추가 대조에서 remap 뒤의 오른쪽 Control press·release 를 자기 context 에 전달했다. 영문 전환 직후 첫 key 는 `g`, 다시 한글 전환 후에는
   첫 자음부터 조합되어 `g한` 이 됐다. 직접 실행 두 번은 context 준비 단계에서 중단했고, `open` 으로 띄운 창에서 위 9항목과 전환 2항목이 모두 통과했다
   (`roundtrip3.log`). 물리 Caps Lock 이나 wake 뒤 HID 복원을 실측한 결과는 아니다.
+
+## Apple 두벌식 사례를 homi 로 대조 (2026-12-27)
+
+macOS 27.3.1 (26C91), 설치본 `54F9FBE0…`, 두 NSTextView 를 가진 별도 probe 에서 실제 IMK 를 거쳤다.
+이전 검사와 마찬가지로 합성 key 를 자기 창에만 직접 전달했다. 근거는 로컬 `build/apple-korean-20261227/` 의 `main.swift`, `ordinary.log`, `live2.log` 다.
+
+- `🙂X끝` 의 X 를 선택한 뒤 `ㅂ → 배` 가 {2,1}에서 조합되고 Return 은 개행 하나를 넣었다. `셛 → 셔 → 셛` (Backspace·ㄷ) 뒤 공백, `한` 뒤 공백도 각각 하나였다.
+  다음 칸에서 다시 `배` 와 Return 을 입력한 뒤 첫 칸은 `🙂배\n셛 한 끝`, 둘째 칸은 `배\n` 이었다. ✅
+- **이 설치본에서는 긴 분해형 한글 선택이 지워졌다.** 사전에 있는 `청룡기쟁탈전국고등학교야구선수권대회` 를 X 와 Z 사이에서 선택했다.
+  NFC 18단위에서는 ⌥↩ 뒤 mark, Esc 뒤 원문이 남았다. NFD 46단위에서는 ⌥↩ 뒤 줄바꿈 하나가 원문을 대체했다. 두 번 확인했다. ✅
+  앞선 짧은 `한자` 검사로는 [길이 제한 문제](../../lessons.md#분해형-한글의-길이와-한자-변환-2026-12-27)를 확인할 수 없었다.
+- 두 실행 모두 stderr 에 `IMKCFRunLoopWakeUpReliable` 오류가 한 번 기록됐다. 긴 선택의 길이 제한은 IMK 없는 별도 사본의 `longHanjaSelection` 에서도 재현했다.
+
+## 긴 한글 선택과 한자 (2026-12-27)
+
+macOS 27.3.1 (26C91), 로컬 `build/long-selection-20261227/`. 조합 중 원문은 UTF-16 단위로 비교하고 앞의 `🙂X` 와 뒤의 `Z끝` 을 함께 확인했다.
+
+- **교체 전** (`54F9FBE0…`) — 두 입력칸 probe 의 실제 IMK 경로에서 위 사전 단어의 NFD 선택이 다시 줄바꿈으로 바뀌었다.
+  사전에 없는 `한` 40음절의 NFD 선택도 보존되지 않았다. NFC 단어와 분해형 `한자` 는 정상이다 (`installed-before.log`).
+- **수정한 Client 와 NSTextView 직접 연결** — 같은 제품 소스를 별도 process 에서 실행했다. 완성형·분해형·두 표기의 혼합 모두
+  ⌥↩ 뒤 원문 전체가 mark 됐고 Esc 뒤 원문을 보존했다. 다시 선택해 ⌥↩ → 1 로 사전 첫 후보만 들어갔다.
+  이 검사는 설치본과 IMK 통신을 거치지 않는다 (`local-view.log`, 별도 사본의 `appKitHanjaSelection`).
+- **2026-12-28 교체 직후** (`294CF7B7…`) — **BLOCKED**. 잠금 화면에서 ABC 와 보안 입력 켜짐을 확인해 probe 를 시작하지 않았다.
+- **2026-12-29 잠금 해제 뒤 실제 IMK** — 실행 중인 homi (PID 87271)의 executable 과 설치본(`294CF7B7…`)의 inode 가 일치했다.
+  호미가 선택되고 보안 입력이 꺼진 상태에서 교체 전과 같은 probe 의 두 NSTextView 에만 합성 key 를 보냈다.
+  두 번 모두 22개 검사가 통과했다. NFD 를 먼저 시도하고 혼합형을 추가한 세 번째 실행도 26개가 통과했다. ✅
+  - 위 단어의 완성형·분해형·혼합형(UTF-16 18·46·44단위) 각각 ⌥↩ 가 선택 전체를 mark 했다. Esc 뒤 원문이 정확히 일치했고
+    다시 선택해 ⌥↩ → 1 을 누르면 첫 후보가 들어갔다. 앞뒤 글자와 다른 입력칸은 그대로였다.
+  - 후보가 없는 분해형 `한` 40음절(120단위)도 보존됐다. 짧은 분해형 `한자` 변환과 이후 일반 조합, Backspace·공백·Return·입력칸 이동도 통과했다.
+  - 로컬 `build/long-selection-20261229/` 의 `after1.log`, `after2.log`, `mixed.log` 에 결과가 있다.
+    각 실행의 stderr 에 이전과 같은 `IMKCFRunLoopWakeUpReliable` 오류가 한 번씩 남았다. 후보 창의 그림이나 물리 keyboard 입력은 검사하지 않았다.
 
 ## homi 의 우회
 

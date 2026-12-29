@@ -372,6 +372,43 @@ private final class HanjaClientBridge {
     }
 }
 
+@Test("한자 선택은 NFC 기준 40단위, 원문 질의는 최대 120단위까지만 허용한다")
+func selectedTextLimit() throws {
+    let proxy = TextProxy()
+    let client = Client(proxy: proxy)
+    for text in [String(repeating: "한", count: 40), String(repeating: "한", count: 40).decomposedStringWithCanonicalMapping] {
+        proxy.selectionAnswer = NSRange(location: 1, length: text.utf16.count)
+        proxy.substringAnswer = text
+        let answer = try client.selectedText(while: { true })
+        #expect(answer?.utf16.elementsEqual(text.utf16) == true)
+    }
+    for text in [String(repeating: "한", count: 41), String(repeating: "a", count: 41), String(repeating: "a", count: 120)] {
+        proxy.selectionAnswer = NSRange(location: 1, length: text.utf16.count)
+        proxy.substringAnswer = text
+        #expect(try client.selectedText(while: { true }) == nil)
+    }
+    proxy.queries = []
+    proxy.selectionAnswer = NSRange(location: 1, length: 121)
+    #expect(try client.selectedText(while: { true }) == nil)
+    #expect(proxy.queries == ["selected"])
+}
+
+@Test("사전의 긴 단어도 NFC·NFD 모두 후보를 열고 ESC 는 원문의 UTF-16 을 지킨다", arguments: [false, true])
+func longHanjaSelection(decomposed: Bool) {
+    let word = "청룡기쟁탈전국고등학교야구선수권대회"
+    let selected = decomposed ? word.decomposedStringWithCanonicalMapping : word
+    let host = HanjaClientBridge()
+    host.proxy.selectionAnswer = NSRange(location: 1, length: selected.utf16.count)
+    host.proxy.substringAnswer = selected
+    let result = host.key(KeyCode.returnKey, modifiers: .option)
+    #expect(result.handled && host.driver.hasCandidates)
+    #expect(host.proxy.marked.utf16.elementsEqual(selected.utf16))
+    #expect(host.proxy.markedSelection == NSRange(location: selected.utf16.count, length: 0))
+    #expect(host.proxy.markedReplacement?.location == NSNotFound)
+    host.key(KeyCode.escape)
+    #expect(host.proxy.text.utf16.elementsEqual(selected.utf16))
+}
+
 @Test("coordinator·Client: 선택 범위 질의 중 새 key 는 옛 선택과 후보를 버린다", arguments: [false, true])
 func coordinatorClientSelectedQueryInterrupted(modifier: Bool) {
     let host = HanjaClientBridge()
@@ -617,10 +654,10 @@ func recordingIsLocalAndLazy() {
 }
 
 @Test("선택은 있는데 응답이 불완전하면 ⌥↩ 로 원문을 바꾸거나 key 를 app 에 넘기지 않는다",
-    arguments: [nil, "한", "한자".decomposedStringWithCanonicalMapping] as [String?])
-func inconsistentSelectionPreservesOriginal(answer: String?) {
+    arguments: [2, 46], [nil, "한", "한자".decomposedStringWithCanonicalMapping] as [String?])
+func inconsistentSelectionPreservesOriginal(length: Int, answer: String?) {
     let host = HanjaClientBridge()
-    host.proxy.selectionAnswer = NSRange(location: 1, length: 2)
+    host.proxy.selectionAnswer = NSRange(location: 1, length: length)
     host.proxy.substringAnswer = answer
     let result = host.key(KeyCode.returnKey, modifiers: .option)
     #expect(result.handled && result.actions.isEmpty)

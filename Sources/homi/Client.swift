@@ -144,11 +144,15 @@ extension Client {
     nonisolated func selectedText(while isCurrent: () -> Bool) throws -> String? {
         guard isCurrent() else { return nil }
         let range = call("selectedRange") { proxy.selectedRange() }
-        guard isCurrent(), range.location != NSNotFound, range.length > 0, range.length <= 40 else { return nil }
+        // 현대 한글 한 음절은 분해하면 초성·중성·종성 세 단위까지 쓴다. 질의는 그만큼만 허용한다.
+        let limit = 40
+        guard isCurrent(), range.location != NSNotFound, range.length > 0, range.length <= limit * 3 else { return nil }
         let text = call("selectedSubstring") { proxy.attributedSubstring(from: range)?.string }
         guard isCurrent() else { return nil }
         // 선택은 있는데 원문을 신뢰할 수 없다. "선택 없음" 으로 넘기면 ⌥↩ 가 선택을 지울 수 있다.
         guard let text, text.utf16.count == range.length else { throw InconsistentSelection() }
+        // 길이만 NFC 기준으로 잰다. mark 와 ESC 에는 client 가 준 UTF-16 원문이 필요하다.
+        if range.length > limit, text.precomposedStringWithCanonicalMapping.utf16.count > limit { return nil }
         return text
     }
 
